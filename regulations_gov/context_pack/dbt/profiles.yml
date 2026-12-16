@@ -1,0 +1,19 @@
+# Run dbt from this dbt/ directory with --profiles-dir ., so the relative paths below resolve from here.
+regulations_gov_context:
+  target: local
+  outputs:
+    # The connector's local debug warehouse, attached read-only. `fivetran debug`, run from the sibling connector/
+    # directory, writes it to connector/files/warehouse.db. Set REGULATIONS_WAREHOUSE to read a copy somewhere else.
+    # Sources: regulations_wh.tester.<table>. The staging views and the agent's tables build into
+    # regulations_gov_local.duckdb, or into REGULATIONS_LOCAL_DB when it is set.
+    local:
+      type: duckdb
+      path: "{{ env_var('REGULATIONS_LOCAL_DB', 'regulations_gov_local.duckdb') }}"
+      schema: regulations
+      threads: 4
+      settings:
+        TimeZone: UTC
+      attach:
+        - path: "{{ env_var('REGULATIONS_WAREHOUSE', '../../connector/files/warehouse.db') }}"
+          alias: regulations_wh
+          read_only: true

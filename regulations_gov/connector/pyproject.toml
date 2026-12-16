@@ -1,0 +1,11 @@
+# This pyproject.toml defines connector metadata and its one dependency. tzdata supplies the time zone database the
+# America/New_York date filter needs on systems without one, such as Windows. fivetran_connector_sdk and requests
+# are pre-installed in the Fivetran environment, so they are not declared.
+
+[project]
+name = "regulations-gov-connector"
+version = "0.1.0"
+description = "Syncs dockets, documents, comments and comment attachment metadata from the Regulations.gov v4 API, with submitter personal data removed."
+dependencies = [
+  "tzdata==2026.6",
+]

@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: regulations
+    description: >
+      The Regulations.gov connector's tables, read-only. The connector removes submitters' names, contact details
+      and signature blocks before it writes a row, keeps an organization's name only when the title names one, and
+      stores attachments as links. The staging models drop rows Fivetran marks _fivetran_deleted, when the table has
+      that column; fivetran debug adds it only to a table that has received a row (macros/live_rows.sql).
+    database: regulations_wh
+    schema: "{{ var('source_schema') }}"
+    tables:
+      - name: dockets
+        description: One row per configured docket.
+      - name: documents
+        description: One row per document in a configured docket, including proposed and final rules.
+      - name: comments
+        description: One row per public comment, with its redacted text.
+      - name: comment_attachments
+        description: One row per file attached to a comment. Metadata and a link only.

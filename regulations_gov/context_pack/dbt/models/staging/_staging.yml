@@ -1,0 +1,57 @@
+version: 2
+
+models:
+  - name: stg_regulations__dockets
+    description: One row per configured docket.
+    columns:
+      - name: docket_id
+        data_tests: [unique, not_null]
+  - name: stg_regulations__documents
+    description: One row per document in a configured docket.
+    columns:
+      - name: document_id
+        data_tests: [unique, not_null]
+      - name: docket_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_regulations__dockets')
+                field: docket_id
+  - name: stg_regulations__comments
+    description: One row per public comment.
+    columns:
+      - name: comment_id
+        data_tests: [unique, not_null]
+      - name: docket_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_regulations__dockets')
+                field: docket_id
+      - name: submitter_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["individual", "anonymous", "organization", "mass_campaign", "other"]
+      - name: duplicate_comments
+        description: >
+          The agency's count of identical submissions this entry stands for. 1 for an ordinary comment; the size of
+          the campaign for a mass mail campaign entry.
+        data_tests: [not_null]
+      - name: posted_at
+        data_tests: [not_null]
+  - name: stg_regulations__comment_attachments
+    description: One row per file attached to a comment.
+    columns:
+      - name: comment_attachment_key
+        data_tests: [unique, not_null]
+      - name: comment_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_regulations__comments')
+                field: comment_id

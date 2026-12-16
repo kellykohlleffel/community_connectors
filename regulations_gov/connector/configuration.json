@@ -1,0 +1,5 @@
+{
+  "api_key": "<YOUR_API_DATA_GOV_KEY>",
+  "docket_ids": "<COMMA_SEPARATED_DOCKET_IDS>",
+  "max_detail_calls_per_sync": "<MAX_DETAIL_CALLS_PER_SYNC>"
+}

@@ -1,0 +1,18 @@
+# The dbt build writes its views, tables and the Agents Schema tables to regulations_gov_local.duckdb (or
+# REGULATIONS_LOCAL_DB); none of it is source, and it holds synced comment text.
+*.duckdb
+*.duckdb.wal
+*.db
+*.db.wal
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+dbt/.user.yml
+
+# Local agent and tool config, which can hold credentials
+.env
+.env.*
+
+__pycache__/
+.pytest_cache/
+logs/

@@ -1,0 +1,59 @@
+# regulations_gov_context: the dbt project behind the Regulations.gov context pack.
+#
+# It builds the tables an agent reads instead of the connector's four raw tables: comments with a submitter type, an
+# inline-text flag and a form-letter id, the agency-labelled mass mail campaigns with their counts, the form letters
+# found by identical comment text, the documents with their Federal Register numbers, and a coverage table that says
+# what each docket has loaded. The comment counts are defined once, as metrics.
+#
+# The staging models are views over the connector's tables, in the regulations_staging schema. The marts the agent
+# reads are tables in the regulations schema. Every test that checks the synced data runs on the staging views, in a
+# build of its own, and the marts are built only when it passes, so they keep the last build whose data passed.
+# Rebuild after every sync. Run from this dbt/ directory:
+#   dbt build --profiles-dir . --select tag:staging && dbt build --profiles-dir . --select tag:marts
+
+name: regulations_gov_context
+version: "1.0.0"
+config-version: 2
+
+profile: regulations_gov_context
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+flags:
+  require_generic_test_arguments_property: true
+
+vars:
+  # The schema the connector's tables sit in, inside the attached warehouse. fivetran debug writes to tester.
+  source_schema: "tester"
+  # A form letter is one normalized comment text submitted at least this many times, as inline text of at least
+  # form_letter_min_chars characters, so short replies such as "I support this rule" are not counted as one letter.
+  form_letter_min_comments: 2
+  form_letter_min_chars: 120
+
+models:
+  regulations_gov_context:
+    +materialized: view
+    +tags: ["regulations_gov_context"]
+    # Descriptions land in the warehouse, where an agent reading the catalog sees them.
+    +persist_docs:
+      relation: true
+      columns: true
+    staging:
+      +tags: ["staging"]
+      # regulations_staging: views over the connector's tables, read by dbt only
+      +schema: staging
+    marts:
+      +tags: ["marts"]
+      # Tables, so the agent reads the last tested build and never opens the connector's warehouse
+      +materialized: table
+    semantic_layer:
+      +tags: ["marts"]
+      +materialized: table
+
+data_tests:
+  regulations_gov_context:
+    +tags: ["regulations_gov_context"]

@@ -1,0 +1,30 @@
+# Agents Schema (dbt-agents-schema 0.4.2) config for the Regulations.gov context pack.
+# `dbt-agents-schema publish --env local` writes the project's models, columns, lineage, metrics and the skills in
+# ../agent into the regulations_agents schema of the same DuckDB file the marts build into
+# (regulations_gov_local.duckdb, or REGULATIONS_LOCAL_DB). Validated by `dbt-agents-schema check`.
+version: 1
+project: regulations_gov_context
+description: >
+  Public comments on U.S. federal rulemaking dockets from Regulations.gov: who commented, how much of the volume came
+  through mass mail campaigns and form letters, and the redacted comment text.
+include_packages: false
+exclude_packages: []
+column_meta: as_parsed
+# AGENTS.md (the agent's instructions) and SKILL.md (the skill) are published as two skills
+skills_dir: ../agent
+environments:
+  local:
+    # The dbt profile's local target: its DuckDB file and schema
+    credentials: dbt_profile
+    schema: regulations_agents
+check:
+  description_scope: public
+  external_schemas: [regulations_agents]   # the schema Agents Schema itself writes
+  measured_values:
+    # Fixed settings and dates, not measured values: the form-letter thresholds, the excerpt length, the time spine's
+    # range, the date a source was read, a Federal Register number and the SKILL.md batch size
+    allow:
+      - '\b(120|400|50)\b'
+      - '\b(2000|2035)-\d\d-\d\d\b'
+      - '\b2026-12-16\b'
+      - '\b20\d\d-\d{5}\b'
