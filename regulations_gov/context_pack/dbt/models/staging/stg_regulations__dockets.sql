@@ -1,4 +1,4 @@
--- One row per configured docket.
+-- One row per docket the connector has synced.
 with source as (
   select *
   from ({{ live_rows(source('regulations', 'dockets')) }})

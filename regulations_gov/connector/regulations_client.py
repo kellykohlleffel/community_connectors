@@ -231,7 +231,7 @@ def get_json_with_retry(client: RegulationsClient, path: str, params: dict, labe
 
     Raises:
         RateLimitReachedError: when the hourly count is nearly used up, or on HTTP 429
-        RegulationsNotFoundError: on HTTP 404
+        RegulationsNotFoundError: on HTTP 404 with the API's JSON:API error document
         RegulationsApiError: if every attempt fails, the status is not 200, or the body is not a JSON object
     """
     if client.remaining is not None and client.remaining <= __RATE_LIMIT_RESERVE:
@@ -275,9 +275,15 @@ def get_json_with_retry(client: RegulationsClient, path: str, params: dict, labe
             log.warning(f"{label}: HTTP {status_code}, retrying in {wait_seconds}s")
             time.sleep(wait_seconds)
             continue
+        if status_code == 404 and is_error_document(response):
+            error = RegulationsNotFoundError(f"{label}: HTTP 404, not on Regulations.gov")
+            error.status_code = status_code
+            raise error
         if status_code != 200:
-            error_class = RegulationsNotFoundError if status_code == 404 else RegulationsApiError
-            error = error_class(f"{label}: HTTP {status_code} after {attempt + 1} attempt(s)")
+            # A 404 without the API's own error document, such as a proxy's page, says nothing about the record
+            error = RegulationsApiError(
+                f"{label}: HTTP {status_code} after {attempt + 1} attempt(s)"
+            )
             error.status_code = status_code
             raise error
         try:
@@ -289,6 +295,23 @@ def get_json_with_retry(client: RegulationsClient, path: str, params: dict, labe
         return body
 
     raise RegulationsApiError(f"{label}: no response after {__MAX_RETRIES} attempts")
+
+
+def is_error_document(response) -> bool:
+    """
+    Check that a response body is the API's JSON:API error document, as its 404 answers carry.
+
+    Args:
+        response: the HTTP response
+
+    Returns:
+        True when the body is a JSON object with an errors list
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and isinstance(body.get("errors"), list)
 
 
 def is_resource(item) -> bool:
@@ -373,13 +396,15 @@ def fetch_docket(client: RegulationsClient, docket_id: str) -> dict:
     return read_record(get_json_with_retry(client, path, {}, label), label)
 
 
-def fetch_documents_page(client: RegulationsClient, docket_id: str, page_number: int):
+def fetch_documents_page(client: RegulationsClient, docket_id: str, since, page_number: int):
     """
-    Fetch one page of a docket's documents (rules, notices and supporting material), oldest change first.
+    Fetch one page of a docket's documents (rules, notices and supporting material), sorted by last change and
+    then id.
 
     Args:
         client: the paced session
         docket_id: a docket id
+        since: a UTC datetime; documents last changed from about this time on are listed. None lists every one
         page_number: from 1 to MAX_PAGES_PER_QUERY
 
     Returns:
@@ -391,6 +416,8 @@ def fetch_documents_page(client: RegulationsClient, docket_id: str, page_number:
         "page[size]": PAGE_SIZE,
         "page[number]": page_number,
     }
+    if since is not None:
+        params["filter[lastModifiedDate][ge]"] = filter_time(since)
     label = f"documents of {docket_id}, page {page_number}"
     return read_list_page(get_json_with_retry(client, "/documents", params, label), label)
 

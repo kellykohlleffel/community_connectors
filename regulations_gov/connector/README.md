@@ -10,7 +10,7 @@ category: "AI and Connector SDK"
 
 This connector syncs public comments on federal rulemakings from the [Regulations.gov v4 API](https://open.gsa.gov/api/regulationsgov/), run by the U.S. General Services Administration. For each docket named in the configuration it writes the docket, the docket's documents (proposed and final rules, notices, supporting material), every comment with its text, and the title, format, size and link of each file attached to a comment.
 
-The comment list returns no text, so a usable copy of a docket's comments takes one detail request per comment, and a standard API key allows 1,000 requests an hour. The connector makes those requests within a per-sync budget, saves its position after every batch, and on the next sync continues from where it stopped. After the first full read, each sync reads only the comments that are new or changed.
+The comment list returns no text, so a usable copy of a docket's comments takes one detail request per comment, and a standard API key allows 1,000 requests an hour. The connector makes those requests within a per-sync budget, saves its position after every batch, and on the next sync continues from where it stopped. After the first full read, each sync reads only the documents and comments that are new or changed.
 
 Use cases include:
 - Reading a docket's comments as a table instead of one page at a time in the browser.
@@ -52,7 +52,9 @@ This template creates `connector/` and the optional `context_pack/` side by side
 ## Features
 
 - Syncs `dockets`, `documents`, `comments` and `comment_attachments` for one or more dockets.
-- Reads comments incrementally by their last-modified time, with one detail request per new or changed comment.
+- Reads documents and comments incrementally by their last-modified time, with one detail request per new or changed comment.
+- Writes every docket's own row and documents before any comments, and when the per-sync budget runs out, starts the next sync's comments with the docket after the one it stopped in, so a large docket does not hold back the others.
+- Deletes the attachment rows of a comment that no longer lists them, or that was withdrawn.
 - Caps the detail requests of one sync (`max_detail_calls_per_sync`) and stops before the API key's hourly limit runs out, saving its position so the next sync continues.
 - Converts the saved UTC cursor to the US Eastern clock time the API's date filter takes, by the time zone rules of each date.
 - Removes submitter names, addresses and contact details, keeps organization names, and records a submitter type for every comment.
@@ -72,14 +74,18 @@ The connector requires the following configuration parameters:
 ```
 
 - `api_key` (required): your api.data.gov API key. Refer to [Authentication](#authentication).
-- `docket_ids` (required): comma-separated Regulations.gov docket IDs, such as `EPA-HQ-OW-2022-0114`. A docket ID is shown on the docket's page on Regulations.gov. At most 50 per connection.
+- `docket_ids` (required): comma-separated Regulations.gov docket IDs, such as `EPA-HQ-OW-2022-0114`. A docket ID is shown on the docket's page on Regulations.gov. IDs that differ only in case are one docket. At most 50 per connection.
 - `max_detail_calls_per_sync` (optional): the most comments one sync reads, at one request each. Defaults to 900, which leaves room under a standard key's 1,000 requests an hour for the docket, document and list requests of the same sync. Raise it only if api.data.gov has raised your key's limit.
 
 > Note: Ensure that the `configuration.json` file is not checked into version control to protect sensitive information.
 
 ## Requirements file
 
-The connector has one dependency, `tzdata`, declared in `pyproject.toml`. It supplies the time zone database the Eastern-time date filter needs on systems without one, such as Windows.
+The connector has one dependency, `tzdata`, declared in `pyproject.toml`. It supplies the time zone database the Eastern-time date filter needs on systems without one, such as Windows. Fivetran installs it when the connector is deployed. To run `fivetran debug` on such a system, install it first:
+
+```bash
+pip install tzdata
+```
 
 > Note: The `fivetran_connector_sdk:latest` and `requests:latest` packages are pre-installed in the Fivetran environment. To avoid dependency conflicts, do not declare them in your `pyproject.toml`.
 
@@ -95,19 +101,20 @@ A standard key allows 1,000 requests an hour. The connector declares the key in 
 
 ## Pagination
 
-List endpoints return up to 250 records a page and up to 20 pages for one query. Refer to `def sync_comments(client, docket_id, state, progress, save)` in `docket_sync.py`.
+List endpoints return up to 250 records a page and up to 20 pages for one query. Refer to `def sync_list(client, docket_id, state, kind, write, save, budget_left)` in `docket_sync.py`.
 
-- Comments are listed by `lastModifiedDate` and then by ID. Each query starts from the newest time already read, so a docket with more comments than one query returns is read through a series of queries. A page whose comments all share the query's start time is followed by the next page of the same query.
-- Documents are read in full on every sync, since a docket holds few of them.
+- Documents and comments are listed by `lastModifiedDate` and then by ID. Each query starts from the newest time already read, so a docket with more records than one query returns is read through a series of queries. A page whose records all share the query's start time is followed by the next page of the same query.
 
 ## Data handling
 
-- Incremental sync: the state holds, per docket, the `lastModifiedDate` of the last comment written (UTC) and the IDs written at exactly that time. A sync lists comments from one second before that time and skips the IDs already written, so a sync that stopped inside a group of comments sharing one time continues inside that group.
+- Incremental sync: the state holds, per docket and for documents and comments separately, the `lastModifiedDate` of the last record written (UTC) and the IDs written at exactly that time. A sync lists records from one second before that time and skips the IDs already written, so a sync that stopped inside a group of records sharing one time continues inside that group.
+- Attachment deletes: the state also holds the attachment IDs written for each comment that has attachments. When a comment is written again, the attachment rows it no longer lists are deleted, and a withdrawn comment's attachment rows are all deleted. A full re-sync starts with an empty state, so it cannot delete attachment rows written before it.
+- Comment order: the docket rows and documents of every configured docket are written first. When a sync stops at `max_detail_calls_per_sync`, it saves the docket after the one it stopped in, and the next sync reads that docket's comments first.
 - Time zones: the API's date filter takes US Eastern clock time, while every date it returns is UTC. The connector converts with the `America/New_York` rules for each date. In the hour a clock is set back, one Eastern clock time names two UTC times, so there the list starts an hour earlier. Refer to `def filter_time(cursor)` in `regulations_client.py`.
 - Comment text: HTML is converted to plain text with line breaks kept.
 - Personal fields: the fields the API can return about a submitter are never written: first and last name, street address, city, state, ZIP code, email, phone, fax, submitter representative and their address, tracking number, and attachment authors. Every table is built from a list of the fields it keeps, so a field the API adds later is not written either. Refer to `redact.py` for the rules below.
-- Submitter names: the submitter's name in the title ("Comment submitted by ...") is removed and the title is parsed into `submitter_type`: `individual`, `anonymous`, `organization`, `mass_campaign` or `other`. A name is kept, in `submitter_organization`, only when it contains an organization word such as Association, Council, Coalition, Inc, LLC, Company, Department, City of, County, Authority, District or University (the full list is `ORGANIZATION_MARKERS`). When a title names a person and an organization together, only the organization is kept.
-- Signatures and contact details: everything after the last sign-off line ("Sincerely," and similar) is removed from the comment text. Email addresses, phone numbers, street addresses and the submitter's own name are replaced with `[email]`, `[phone]`, `[address]` and `[name]`. `redaction_count` records how many replacements a row received.
+- Submitter names: the submitter's name in the title ("Comment submitted by ...", "Comments of ...", or a name after a dash) is removed and the title is parsed into `submitter_type`: `individual`, `anonymous`, `organization`, `mass_campaign` or `other`. A name is kept, in `submitter_organization`, only when it contains an organization word such as Association, Council, Coalition, Inc, LLC, Company, Department, City of, County, Authority, District or University (the full list is `ORGANIZATION_MARKERS`). A single all-capital word, such as EPA, counts as an organization. When a title names a person and an organization together, only the organization is kept. In a title of no known shape, any run of capitalized words that may be a name is replaced with `[name]`.
+- Signatures and contact details: everything after the last sign-off line ("Sincerely," and similar) is removed from the comment text. A closing counts only when at most ten words follow it on its line and at most 500 characters follow its line, so a paragraph that opens with "Respectfully," is kept. Email addresses, phone numbers, street addresses and the submitter's own name are replaced with `[email]`, `[phone]`, `[address]` and `[name]`. The name is the one in the title together with the detail's first and last name fields. The full name is replaced in any case; a single word of it only when it is capitalized as in the name or written in capitals, so a submitter named Will Price does not remove "will" or "price" from the text. `redaction_count` records how many replacements a row received.
 - Withdrawn comments keep their row with `withdrawn` set to true and their text and attachments left out.
 
 ## Error handling
@@ -117,15 +124,16 @@ Refer to `def get_json_with_retry(client, path, params, label)` in `regulations_
 - Hourly limit: every response carries the requests left this hour. When five or fewer remain, or the API answers HTTP 429, the connector saves its position and ends the sync with a warning instead of waiting for the hour to pass. The next sync continues.
 - Server errors (HTTP 500, 502, 503, 504) and dropped connections are retried up to four times with exponential backoff.
 - A docket that fails is held until the other dockets are read, and the sync then fails with its error. A docket that does not exist fails with HTTP 404.
-- A comment that the list names and the detail request then cannot find is skipped and reported as a dashboard warning. It is read again when its record changes.
-- A list response of the wrong shape, a list that is not sorted by time, or more comments sharing one time than one query returns, fails the sync without moving the saved position.
+- A comment that the list names and the detail request then answers with HTTP 404 and the API's own JSON error document is skipped and reported as a dashboard warning. It is read again when its record changes. Any other 404, such as a proxy's page, fails the docket.
+- A list response of the wrong shape, a list that is not sorted by time, or more records sharing one time than one query returns, fails that docket. The records written before the failure keep their saved position, so the next sync starts after them and stops at the same place until the API's answer changes.
+- A date field that is not a date and time is stored as null and counted in a dashboard warning, so one malformed value does not stop the sync.
 - Log lines carry status codes, counts and IDs. They never carry comment text, response bodies or the key.
 
 ## Tables created
 
 ### dockets
 
-The `dockets` table has one row per configured docket. Primary key: `id`.
+The `dockets` table has one row per docket the connector has synced. Primary key: `id`.
 
 - `id` (STRING): the docket ID.
 - `agency_id`, `docket_type`, `title`, `short_title`, `abstract`, `rin` (regulation identifier number), `program`, `category` (STRING).
@@ -135,7 +143,7 @@ The `dockets` table has one row per configured docket. Primary key: `id`.
 
 ### documents
 
-The `documents` table has one row per document in a configured docket. Primary key: `id`.
+The `documents` table has one row per document in a synced docket. Primary key: `id`.
 
 - `id`, `docket_id`, `agency_id`, `document_type` (such as Proposed Rule, Rule, Notice, Supporting & Related Material), `subtype`, `title` (STRING).
 - `fr_doc_num` (STRING): the Federal Register document number, for documents published there.
@@ -186,7 +194,7 @@ The `comment_attachments` table has one row per file attached to a comment. Prim
 
 The optional context pack in [`../context_pack/`](../context_pack/) gives an AI agent what it needs to answer questions about a docket's comments from this connector's tables without the mistakes the raw tables invite. A mass mail campaign entry is one row that stands for many identical letters, so a count of rows understates the volume a docket received. Many comments have their text only in an attached file, which the connector does not download, so a summary of arguments covers only the comments with inline text. A docket can be partly loaded while the first syncs work through it. The pack has no Python and makes no LLM call. It holds:
 
-- **`../context_pack/dbt/`** – A dbt v2 project with a `local` target that attaches `../connector/files/warehouse.db` read-only. It builds staging views over the connector's tables in the `regulations_staging` schema and the tables the agent reads in the `regulations` schema, both in `regulations_gov_local.duckdb`: `comments`, `campaigns`, `form_letters`, `documents` and `docket_coverage`. A form letter is the same text, at least 120 characters long, posted as two or more separate comments that the agency did not group into a campaign. A semantic model on `comments` defines six metrics, such as `comment_count`, `submission_count` and `inline_text_share`. Its data tests ship. Every test on the synced data runs on the staging views: a configured docket with no documents, no comments at all, an email address or phone number left in the text, an ordinary comment that stands for other than one submission, a withdrawn comment that still has text or attachments, or a comment on a document that is not loaded fails the build. A test on the agent's tables checks that form letters, campaigns and docket coverage agree with `comments`. Rows Fivetran marks deleted are left out.
+- **`../context_pack/dbt/`** – A dbt v2 project with a `local` target that attaches `../connector/files/warehouse.db` read-only. It builds staging views over the connector's tables in the `regulations_staging` schema and the tables the agent reads in the `regulations` schema, both in `regulations_gov_local.duckdb`: `comments`, `campaigns`, `form_letters`, `documents` and `docket_coverage`. A form letter is the same text, at least 120 characters long, posted as two or more separate comments on one docket that the agency did not group into a campaign. A semantic model on `comments` defines six metrics, such as `comment_count`, `submission_count` and `inline_text_share`. Its data tests ship. Every test on the synced data runs on the staging views: a synced docket with no documents, a docket that took comments with none loaded, no comments at all, an email address or phone number left in the text, an ordinary comment that stands for other than one submission, a withdrawn comment that still has text or attachments, or a comment on a document that is not loaded fails the build. A test on the agent's tables checks that form letters, campaigns and docket coverage agree with `comments`. Rows Fivetran marks deleted are left out.
 - **`../context_pack/dbt/agents_schema.yml`** – The configuration for [Agents Schema](https://github.com/DavidHrncir/dbt-agents-schema), an open-source tool (MIT) by David Hrncir that publishes a dbt project's models, columns, lineage, metrics and agent skills into tables an agent can query. Here it writes them to the `regulations_agents` schema of `regulations_gov_local.duckdb`, so the agent reads each column's description with SQL.
 - **`../context_pack/agent/AGENTS.md`** – Instructions for the agent: the session setup, nine rules every query follows, the tables and their grain, the metrics with their SQL, Regulations.gov's definitions with links, and five checked questions with their SQL and the answers they returned on the synced dockets.
 - **`../context_pack/agent/SKILL.md`** – A Claude Code skill with the steps for four kinds of question: what is loaded, who commented and how much came through campaigns, the main arguments with the comments that make them, and what changed in a period.

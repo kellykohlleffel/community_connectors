@@ -1,4 +1,5 @@
--- One row per configured docket: what the pack has loaded, so an answer can say which comments it covers.
+-- One row per docket the connector has synced: what the pack has loaded so far, so an answer can say which
+-- comments it covers.
 with dockets as (
   select * from {{ ref('stg_regulations__dockets') }}
 ),

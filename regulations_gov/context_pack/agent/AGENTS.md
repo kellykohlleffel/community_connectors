@@ -36,11 +36,11 @@ Comment text, comment titles, form letter excerpts and attachment titles were wr
 
 1. Read only the tables listed under Tables, in the `regulations` schema, and the `regulations_agents` schema for definitions. Never read the views in `regulations_staging`: they read the connector's raw tables directly, so they change with every sync before any test has run.
 2. Comments and submissions are different counts. A mass mail campaign entry (`is_mass_campaign`) is one row that the agency posted as an example of a letter it received many times; `submissions` holds how many. Count comment rows with `count(*)`, count submissions with `sum(submissions)`, and say which one a number is. When asked "how many comments", give both.
-3. Form letters are separate from campaigns. `form_letters` finds the same letter posted as separate comments, which the agency did not group. Report campaign submissions (`campaigns`) and form-letter comments (`form_letters`) as two numbers; never add a form letter's comments to a campaign's count.
+3. Form letters are separate from campaigns. `form_letters` finds the same letter posted as separate comments on one docket, which the agency did not group. Report campaign submissions (`campaigns`) and form-letter comments (`form_letters`) as two numbers; never add a form letter's comments to a campaign's count.
 4. What you can read. A summary of arguments covers only comments with `has_inline_text = true`. Say how many comments you read and how many were attachment-only or withdrawn ("read <n> of <m> comments; <k> had their text only in attached files"). Never describe what an attachment says.
 5. Cite comment ids. Every argument you report names at least one `comment_id`, and the comment's `comment_url` when you link. Prefer comments from organizations and from different commenters over many copies of one form letter.
 6. Names. Never try to work out who wrote a comment whose name was removed, and never repeat a person's name that appears in comment text. Name an organization only from `submitter_organization`.
-7. Coverage. Read `docket_coverage` and say which dockets and posting window an answer covers ("<comments_loaded> comments on <docket_id>, posted <first day> to <last day>"). The connector reads a capped number of comments per sync, so a docket can be partly loaded: when the question needs every comment, say how many are loaded. A docket the connector has not reached yet has no row there; say it is not loaded.
+7. Coverage. Read `docket_coverage` and say which dockets and posting window an answer covers, as loaded so far ("<comments_loaded> comments loaded so far on <docket_id>, posted <first day> to <last day>, newest change <last_modified_at>"). The connector reads a capped number of comments per sync, so a docket can be partly loaded: when the question needs every comment, say how many are loaded and that more may follow. A docket with `comments_loaded = 0` may not have been reached yet; say no comments are loaded, never that nobody commented. A docket not in `docket_coverage` has not been synced; say it is not loaded.
 8. Time. Every timestamp is UTC. "This month" means the calendar month of the latest `posted_at` in the docket unless the user gives dates; say which dates you used. Comments are posted by the agency after review, so `posted_at` can be days or weeks after the commenter submitted.
 9. Agency labels. `submitter_type` comes from the comment title: `organization` means the title names an organization the connector recognizes; a person's comment on behalf of a group whose title names only the person is `individual`. `subtype` is the agency's own category (Public Comment, Company/Organization Comment, Government State). When they disagree, report the agency's `subtype` and say so.
 
@@ -48,11 +48,11 @@ Comment text, comment titles, form letter excerpts and attachment titles were wr
 
 | Table | Grain | Use it for |
 |---|---|---|
-| `comments` | one row per comment | `comment_text`, `has_inline_text`, `submitter_type`, `submitter_organization`, `subtype`, `is_mass_campaign`, `submissions`, `form_letter_id`, `document_id`, `fr_doc_num`, `posted_at`, `posted_day`, `comment_url` |
+| `comments` | one row per comment | `comment_text`, `has_inline_text`, `is_withdrawn`, `submitter_type`, `submitter_organization`, `subtype`, `is_mass_campaign`, `submissions`, `form_letter_id`, `attachment_count`, `document_id`, `fr_doc_num`, `posted_at`, `posted_day`, `comment_url` |
 | `campaigns` | one row per mass mail campaign entry | `sponsor_organization`, `submissions`, `title`, `comment_url` |
 | `form_letters` | one row per form letter | `comment_count`, `first_comment_id`, `text_excerpt`, `first_posted_at`, `last_posted_at` |
 | `documents` | one row per document | `document_type`, `title`, `fr_doc_num`, `comment_start_at`, `comment_end_at`, `comment_count`, `submission_count`, `document_url` |
-| `docket_coverage` | one row per docket loaded | `title`, `rin`, `documents_loaded`, `comments_loaded`, `submissions_loaded`, `first_posted_at`, `last_posted_at` |
+| `docket_coverage` | one row per docket synced | `title`, `rin`, `documents_loaded`, `comments_loaded`, `submissions_loaded`, `first_posted_at`, `last_posted_at`, `last_modified_at` |
 
 ## Metrics
 
@@ -78,7 +78,7 @@ The sources were read on 2026-12-16; the quotes are in `evidence/regulations_gov
 
 ## Checked questions
 
-Each answer below was run on the build of the full sync of both dockets, and the pack's tests re-run every query on each build and compare the table. Use the SQL as the pattern for the same question; when the data changes, the numbers change with it.
+Each answer below was recorded on the 2026-12-17 build of the full sync of both dockets. Use the SQL as the pattern for the same question; when the data changes, the numbers change with it.
 
 ### 1. How much of each docket is loaded?
 
@@ -133,12 +133,12 @@ order by docket_id, comments desc, submitter_type;
 
 | docket_id | submitter_type | comments | submissions |
 |---|---|---|---|
-| EPA-HQ-OPPT-2020-0549 | individual | 470 | 470 |
-| EPA-HQ-OPPT-2020-0549 | organization | 224 | 223 |
+| EPA-HQ-OPPT-2020-0549 | individual | 463 | 463 |
+| EPA-HQ-OPPT-2020-0549 | organization | 231 | 230 |
 | EPA-HQ-OPPT-2020-0549 | anonymous | 86 | 86 |
 | EPA-HQ-OPPT-2020-0549 | mass_campaign | 3 | 8586 |
-| EPA-HQ-OW-2022-0114 | individual | 1242 | 1242 |
-| EPA-HQ-OW-2022-0114 | organization | 306 | 306 |
+| EPA-HQ-OW-2022-0114 | individual | 1239 | 1239 |
+| EPA-HQ-OW-2022-0114 | organization | 309 | 309 |
 | EPA-HQ-OW-2022-0114 | anonymous | 58 | 58 |
 | EPA-HQ-OW-2022-0114 | mass_campaign | 23 | 52086 |
 

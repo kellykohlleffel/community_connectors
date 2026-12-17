@@ -2,12 +2,12 @@ version: 2
 
 models:
   - name: stg_regulations__dockets
-    description: One row per configured docket.
+    description: One row per docket the connector has synced.
     columns:
       - name: docket_id
         data_tests: [unique, not_null]
   - name: stg_regulations__documents
-    description: One row per document in a configured docket.
+    description: One row per document in a synced docket.
     columns:
       - name: document_id
         data_tests: [unique, not_null]

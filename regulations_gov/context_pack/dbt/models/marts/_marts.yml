@@ -12,7 +12,7 @@ groups:
 models:
   - name: comments
     description: >
-      One row per public comment the connector synced, on every configured docket. A mass mail campaign entry is one
+      One row per public comment the connector synced, on every docket it synced. A mass mail campaign entry is one
       row that stands for many identical letters: submissions holds how many, so count comments with comment_count and
       count letters received with submission_count. has_inline_text is false when the text only points at an
       attachment ("See attached file(s)"), which the connector does not read, so a summary of arguments covers inline
@@ -87,7 +87,8 @@ models:
         data_type: varchar
         description: >
           The form letter the inline text belongs to (form_letters), when the same normalized text was posted as
-          separate comments at least twice and is at least 120 characters long. Null otherwise.
+          separate comments on the same docket at least twice and is at least 120 characters long. Null otherwise,
+          and always null for a mass mail campaign entry.
       - name: is_mass_campaign
         data_type: boolean
         description: True for an agency-labelled mass mail campaign entry (submitter_type = mass_campaign).
@@ -175,8 +176,8 @@ models:
         expr: form_letter_id
         label: Form letters
         description: >
-          Distinct form letters: inline texts posted as separate comments at least twice, at least 120 characters
-          long. Agency-labelled mass mail campaigns are counted by campaign_submission_count instead.
+          Distinct form letters: inline texts posted as separate comments on one docket at least twice, at least 120
+          characters long. Agency-labelled mass mail campaigns are counted by campaign_submission_count instead.
 
   - name: campaigns
     description: >
@@ -223,8 +224,8 @@ models:
   - name: form_letters
     description: >
       One row per form letter: identical inline text, after lowercasing, removing punctuation and the redaction
-      tokens, posted as at least two separate comments and at least 120 characters long. These are campaigns the
-      agency did not group, so they are not in campaigns.
+      tokens, posted as at least two separate comments on one docket and at least 120 characters long. These are
+      campaigns the agency did not group, so they are not in campaigns, and campaign entries are never part of one.
     config:
       group: regulations_gov_context
       access: public
@@ -233,17 +234,14 @@ models:
     columns:
       - name: form_letter_id
         data_type: varchar
-        description: An md5 hash of the normalized text. Join comments on form_letter_id for the comments.
+        description: An md5 hash of the docket and the normalized text. Join comments on form_letter_id for the comments.
         data_tests: [unique, not_null]
       - name: docket_id
         data_type: varchar
-        description: The docket, or the first one alphabetically when docket_count is above 1.
+        description: The docket.
       - name: comment_count
         data_type: bigint
         description: How many comments carry the text.
-      - name: docket_count
-        data_type: bigint
-        description: How many dockets the text was posted on.
       - name: first_posted_at
         data_type: timestamp
         description: When the first copy was posted, UTC.
@@ -262,7 +260,7 @@ models:
 
   - name: documents
     description: >
-      One row per document in a configured docket: the proposed and final rules, notices and supporting material,
+      One row per document in a synced docket: the proposed and final rules, notices and supporting material,
       with the comments posted on each.
     config:
       group: regulations_gov_context
@@ -316,9 +314,10 @@ models:
 
   - name: docket_coverage
     description: >
-      One row per configured docket: how many documents and comments the pack has loaded and the posting window they
-      cover. Quote it in every answer, and compare comments_loaded with the count on the docket's page when an
-      answer needs every comment: the connector loads a capped number of comments per sync.
+      One row per docket the connector has synced: how many documents and comments the pack has loaded so far, the
+      posting window they cover and the newest change loaded. Quote it in every answer. The connector loads a capped
+      number of comments per sync, so comments_loaded can be short of the docket's total, and 0 can mean the sync
+      has not reached the docket's comments yet.
     config:
       group: regulations_gov_context
       access: public

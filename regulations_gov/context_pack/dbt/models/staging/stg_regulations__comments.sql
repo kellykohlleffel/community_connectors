@@ -1,5 +1,6 @@
 -- One row per public comment. normalized_text is what form letters are matched on; has_inline_text is false when the
--- comment's text is empty or only points at an attachment, and for a withdrawn comment, whose text the connector drops.
+-- comment's text is empty or only points at its attached files, and for a withdrawn comment, whose text the connector
+-- drops.
 with source as (
   select *
   from ({{ live_rows(source('regulations', 'comments')) }})
@@ -29,7 +30,7 @@ select
   coalesce(
     not coalesce(withdrawn, false)
     and coalesce(normalized_text, '') <> ''
-    and not {{ is_attachment_pointer('normalized_text') }},
+    and not {{ is_attachment_pointer('normalized_text', 'attachment_count') }},
     false
   ) as has_inline_text,
   coalesce(signature_removed, false) as signature_removed,

@@ -4,6 +4,9 @@ Every builder copies an explicit list of fields. A field the API adds later, or 
 submitter's name, address, email or phone, is never written because no builder names it.
 """
 
+# For checking that a date field holds a time the destination can store
+from datetime import datetime
+
 # For serializing the docket keywords and an attachment's file formats as JSON text
 import json
 
@@ -151,6 +154,45 @@ def as_bool(value):
     return value if isinstance(value, bool) else None
 
 
+def is_utc_time(value) -> bool:
+    """
+    Check that a value is an ISO 8601 time with a UTC offset, as every date field of the API is.
+
+    Args:
+        value: a row value
+
+    Returns:
+        True for text such as 2024-03-01T15:00:00Z
+    """
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
+def clear_bad_times(table: str, row: dict) -> int:
+    """
+    Store null in place of any UTC_DATETIME value that is not a time, so one malformed field cannot stop the sync.
+
+    Args:
+        table: the destination table
+        row: the row, changed in place
+
+    Returns:
+        How many values were cleared
+    """
+    cleared = 0
+    for column, column_type in TABLE_CONFIG[table]["columns"].items():
+        value = row.get(column)
+        if column_type == "UTC_DATETIME" and value is not None and not is_utc_time(value):
+            row[column] = None
+            cleared += 1
+    return cleared
+
+
 def attributes_of(record: dict) -> dict:
     """
     Read a record's attributes object.
@@ -231,8 +273,8 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
     """
     Build the comments row and its comment_attachments rows, with personal data removed.
 
-    The submitter's name, read from the title, is used to remove it from the comment text and attachment titles
-    and is not part of any row. A withdrawn comment keeps its row with its text cleared.
+    The submitter's name, read from the title and the detail's firstName and lastName, is used to remove it from
+    the comment text and attachment titles and is not part of any row. A withdrawn comment keeps its row with its text cleared.
 
     Args:
         listed: the comment's data object from the list, which carries lastModifiedDate
@@ -253,6 +295,14 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
         raise RecordLayoutError(f"comment {listed['id']} is listed without lastModifiedDate")
 
     submitter = redact.parse_title(attributes.get("title") or listed_attributes.get("title"))
+    # The names to remove from the text: the one in the title and the detail's own name fields, which an agency
+    # can fill in for a comment whose title names no one
+    detail_name = " ".join(
+        part
+        for part in (as_str(attributes.get("firstName")), as_str(attributes.get("lastName")))
+        if part
+    )
+    names = redact.name_parts(submitter["submitter_name"]) + redact.name_parts(detail_name)
     organization = submitter["submitter_organization"]
     submitter_type = submitter["submitter_type"]
     # The organization field is kept only when it names an organization; a person's name in it is dropped
@@ -268,17 +318,15 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
     if withdrawn:
         text = {"comment_text": None, "signature_removed": False, "redaction_count": 0}
     else:
-        text = redact.redact_comment_text(attributes.get("comment"), submitter["submitter_name"])
+        text = redact.redact_comment_text(attributes.get("comment"), names)
     reason_withdrawn, reason_count = redact.redact_free_text(
-        attributes.get("reasonWithdrawn"), submitter["submitter_name"]
+        attributes.get("reasonWithdrawn"), names
     )
 
     attachment_rows = []
     if not withdrawn:
         for attachment in attachments:
-            attachment_rows.append(
-                build_attachment_row(listed["id"], attachment, submitter["submitter_name"])
-            )
+            attachment_rows.append(build_attachment_row(listed["id"], attachment, names))
 
     comment_row = {
         "id": listed["id"],
@@ -317,7 +365,7 @@ def build_attachment_row(comment_id: str, attachment: dict, submitter_name) -> d
     Args:
         comment_id: the comment the attachment belongs to
         attachment: an attachment object from the detail response
-        submitter_name: the name read from the comment title, removed from the attachment title
+        submitter_name: the names read for the comment, removed from the attachment title
 
     Returns:
         The row

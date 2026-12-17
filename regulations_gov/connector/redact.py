@@ -105,6 +105,8 @@ _ORGANIZATION_PATTERN = re.compile(
     r"\b(?:" + "|".join(re.escape(marker) for marker in ORGANIZATION_MARKERS) + r")\b\.?",
     re.IGNORECASE,
 )
+# A name that is one all-capital word, such as EPA or NRDC, is an agency's or organization's abbreviation
+_ACRONYM_PATTERN = re.compile(r"[A-Z][A-Z&]{1,9}\Z")
 # A submitter field can name a person and an organization together ("Name, Title, Organization" or "Name on behalf
 # of Organization"). Each part is judged on its own, so the person's part is dropped and the organization's kept.
 _NAME_PART_SEPARATORS = re.compile(r"\s*(?:[,;/|]|\s-\s|\s+on behalf of\s+)\s*", re.IGNORECASE)
@@ -113,26 +115,40 @@ _NAME_PART_SEPARATORS = re.compile(r"\s*(?:[,;/|]|\s-\s|\s+on behalf of\s+)\s*",
 _ANONYMOUS_TITLE = re.compile(r"\banonymous\b", re.IGNORECASE)
 _MASS_CAMPAIGN_TITLE = re.compile(
     r"^\s*mass\s+comment\s+campaign\b(?:\s+(?P<verb>\w+)\s+by\s+(?P<sponsor>.+?)|(?P<rest>.*?))"
-    r"\s*(?P<count>\(\d+\))?\s*\.?\s*$",
+    r"\s*(?P<count>\(\d[\d,]*\))?\s*\.?\s*$",
     re.IGNORECASE,
 )
 # Any title that names its author after "by" or "from" ("Comment submitted by ...", "Request for an extension from
 # ..."). The text after the first such word is treated as the submitter's name, which errs toward removing text.
 _SUBMITTED_BY_TITLE = re.compile(
-    r"^\s*(?P<prefix>.*?\b(?:submitted\s+by|from|by)\s+)(?P<name>.+?)\s*\.?\s*$",
+    r"^\s*(?P<prefix>.*?\b(?:submitted\s+by|from|by|comments?\s+of|letter\s+of)\s+)"
+    r"(?P<name>.+?)\s*\.?\s*$",
     re.IGNORECASE,
 )
 # A title that is only a person's name: two or three capitalized words, with an optional middle initial
 _BARE_NAME_TITLE = re.compile(r"^[A-Z][\w'.-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][\w'.-]+){1,2}$")
+# A title in two parts around a dash or colon, such as "Letter to the agency - Name"
+_TITLE_PART_SEPARATOR = re.compile(r"\s+[-:\u2013\u2014]\s+")
+# A run of two or more capitalized words, which may be a person's name in a title of no known shape
+_CAPITALIZED_RUN = re.compile(r"\b[A-Z][a-z'-]+(?:\s+(?:[A-Z]\.\s+)?[A-Z][a-z'-]+)+\b")
+# Capitalized words that title documents rather than name people. A run of capitalized words is read as a name
+# only after these are taken off its ends, and only when none of them is left inside it.
+_TITLE_WORDS = frozenset(
+    "Additional Appendix Attachment Attachments Comment Comments Data Docket Draft Exhibit Extension Federal "
+    "Final Hearing Information Letter Letters Notice Part Petition Proposed Public Register Report Request "
+    "Response Rule Section Statement Study Submission Summary Supplemental Supporting Table Testimony "
+    "Transcript".split()
+)
 _ORGANIZATION_UNKNOWN = re.compile(r"\b(?:unknown|not\s+identified)\b", re.IGNORECASE)
 
 # Contact details in free text
 _EMAIL_PATTERN = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # A North American phone number: optional +1, a three-digit area code with or without parentheses, then 3 and 4
-# digits, separated by spaces, dots or hyphens. Bare ten-digit runs are included; FR document numbers such as
-# 2023-05471 and docket ids are shorter or hyphenated differently, so they do not match.
+# digits, separated by spaces, dots or hyphens. It may touch letters or hyphens ("tel:", "cell-"), but not other
+# digits. Bare ten-digit runs are included; FR document numbers such as 2023-05471 and docket and comment ids
+# group their digits in fours and fives, so they do not match.
 _PHONE_PATTERN = re.compile(
-    r"(?<![\w-])(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}(?![\w-])"
+    r"(?<!\d)(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)"
 )
 _STREET_SUFFIXES = (
     "Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct|Place|Pl|Highway|Hwy|"
@@ -142,19 +158,34 @@ _STREET_ADDRESS_PATTERN = re.compile(
     r"\b\d{1,6}\s+(?:[NSEW]\.?\s+)?(?:[A-Z0-9][\w'.-]*\s+){1,4}(?:" + _STREET_SUFFIXES + r")\b\.?"
     r"(?:,?\s*(?:Suite|Ste|Apt|Unit|#)\.?\s*[\w-]+)?"
 )
+# The same in lowercase, for the full street words only and with no ordinary words between the number and the
+# street word, so "12 miles down the county road" is not an address
+_LOWERCASE_STREET_ADDRESS_PATTERN = re.compile(
+    r"\b\d{1,6}\s+(?:[nsew]\.?\s+)?"
+    r"(?:(?!(?:the|a|an|of|to|in|on|at|by|for|and|or|down|up|from|miles?|feet|foot|ft|minutes?|hours?|"
+    r"blocks?|percent|lane)\b)[a-z][a-z'.-]*\s+){1,3}"
+    r"(?:street|avenue|road|boulevard|court|highway|parkway|circle|terrace|trail)\b",
+    re.IGNORECASE,
+)
 _PO_BOX_PATTERN = re.compile(r"\bP\.?\s?O\.?\s+Box\s+\d+\b", re.IGNORECASE)
 # A two-letter state code followed by a ZIP code, as on the last line of a mailing address
 _STATE_ZIP_PATTERN = re.compile(r"\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b")
 
 # A sign-off line. Everything after the last one is a signature block and is dropped. The formal closings may
-# carry the name on the same line ("Sincerely, Name"); "Thank you" and "Thanks" count only when they stand alone
-# on their line, because they also open ordinary sentences.
+# carry a short name on the same line ("Sincerely, Name" or "Sincerely Name"); "Thank you" and "Thanks" count only
+# when they stand alone on their line, because they also open ordinary sentences. A closing word that opens a
+# paragraph ("Respectfully, I disagree ...") is not a sign-off.
 _SIGN_OFF_PATTERN = re.compile(
-    r"^[ \t]*(?:(?:sincerely|respectfully(?:\s+submitted)?|regards|best\s+regards|kind\s+regards|"
-    r"warm\s+regards|cordially|yours\s+truly|very\s+truly\s+yours|best\s+wishes)\b[^\n]*"
-    r"|(?:thank\s+you|thanks|best)[ \t]*[,.!]?[ \t]*)$",
+    r"^[ \t]*(?:(?P<closing>sincerely(?:\s+yours)?|respectfully(?:\s+submitted|\s+yours)?|best\s+regards|"
+    r"kind\s+regards|warm\s+regards|regards|cordially|yours\s+sincerely|yours\s+truly|"
+    r"very\s+truly\s+yours|best\s+wishes)\b(?P<rest>[^\n]*)"
+    r"|(?P<casual>thank\s+you|thanks|best)[ \t]*[,.!]?[ \t]*)$",
     re.IGNORECASE | re.MULTILINE,
 )
+# The most words a name may take after a closing on its line, and the most characters a signature block below a
+# sign-off may hold. A longer remainder is the comment going on, not a signature.
+_MAX_SIGN_OFF_NAME_WORDS = 10
+_MAX_SIGNATURE_CHARACTERS = 500
 
 # HTML in comment text
 _LINE_BREAK_TAGS = re.compile(r"<\s*(?:br|/p|/div|/li|/h[1-6]|/tr)\s*/?\s*>", re.IGNORECASE)
@@ -173,9 +204,10 @@ def is_organization(name: str) -> bool:
         name: a name taken from a title or the organization field
 
     Returns:
-        True when the name contains an organization marker as a whole word
+        True when the name contains an organization marker as a whole word, or is one all-capital abbreviation
     """
-    return bool(_ORGANIZATION_PATTERN.search(name or ""))
+    name = (name or "").strip(" .")
+    return bool(_ORGANIZATION_PATTERN.search(name) or _ACRONYM_PATTERN.match(name))
 
 
 def organization_part(name: str):
@@ -208,25 +240,117 @@ def person_part(name: str):
     return " ".join(dropped) if dropped else None
 
 
-def name_parts(name: str) -> list:
+def name_parts(names) -> list:
     """
-    List the strings to remove from a comment for a submitter's name: the full name and each word of it.
+    List the names to remove from a comment, without blanks or repeats.
 
     Args:
-        name: the submitter's name from the title
+        names: one name or a list of names (from the title and the detail's name fields); None entries are skipped
 
     Returns:
-        The full name first, then each capitalized word of at least three letters, longest first
+        Each name with its spaces normalized, longest first
     """
-    full = " ".join((name or "").split())
-    if not full:
-        return []
-    words = {
-        word.strip(".,()")
-        for word in re.split(r"[\s,]+", full)
-        if len(word.strip(".,()")) >= _MIN_NAME_PART_LENGTH and word[:1].isupper()
-    }
-    return [full] + sorted(words, key=len, reverse=True)
+    if isinstance(names, str) or names is None:
+        names = [names]
+    found = {" ".join(name.split()) for name in names if isinstance(name, str) and name.strip()}
+    return sorted(found, key=len, reverse=True)
+
+
+def name_patterns(names: list) -> list:
+    """
+    Build the patterns that find a submitter's name in text.
+
+    A full name is found in any case, with its words joined by spaces or underscores. A single word of it is found
+    only as written in the name or in capitals, so a submitter named "Will Price" does not remove "will" or "price"
+    from the comment.
+
+    Args:
+        names: full names, as name_parts() returns them
+
+    Returns:
+        Compiled patterns, full names first, then single words longest first
+    """
+    full_patterns = []
+    words = set()
+    for name in names:
+        parts = [part.strip(".,()") for part in re.split(r"[\s,]+", name)]
+        parts = [part for part in parts if part]
+        if not parts:
+            continue
+        joined = r"[\s_]+".join(re.escape(part) for part in parts)
+        full_patterns.append(
+            re.compile(rf"(?<![A-Za-z0-9]){joined}\.?(?![A-Za-z0-9])", re.IGNORECASE)
+        )
+        for part in parts:
+            if len(part) >= _MIN_NAME_PART_LENGTH and part[:1].isupper():
+                words.update({part, part.upper()})
+    word_patterns = [
+        re.compile(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])")
+        for word in sorted(words, key=len, reverse=True)
+    ]
+    return full_patterns + word_patterns
+
+
+def trim_title_words(words: list) -> list:
+    """
+    Take the document words off both ends of a run of capitalized words.
+
+    Args:
+        words: the words of the run
+
+    Returns:
+        The words left between them
+    """
+    start, end = 0, len(words)
+    while start < end and words[start] in _TITLE_WORDS:
+        start += 1
+    while end > start and words[end - 1] in _TITLE_WORDS:
+        end -= 1
+    return words[start:end]
+
+
+def is_title_word_run(words: list) -> bool:
+    """
+    Decide whether capitalized words are document wording rather than a person's name.
+
+    Args:
+        words: the words of a capitalized run
+
+    Returns:
+        True when fewer than two words remain after the title words are taken off both ends, or when a title word
+        is left inside
+    """
+    trimmed = trim_title_words(words)
+    return len(trimmed) < 2 or any(word in _TITLE_WORDS for word in trimmed)
+
+
+def is_bare_name(text: str) -> bool:
+    """
+    Decide whether text is only a person's name: two or three capitalized words, not all of them document words.
+
+    Args:
+        text: a title or a part of one
+
+    Returns:
+        True for text such as "Avery Q. Example"
+    """
+    return bool(_BARE_NAME_TITLE.match(text)) and not is_title_word_run(text.split())
+
+
+def name_in_run(run: str):
+    """
+    Read the possible person's name in a run of capitalized words.
+
+    Args:
+        run: such as "Avery Example Comment Letter"
+
+    Returns:
+        The run without the title words at its ends ("Avery Example"), or None when it is document wording
+    """
+    words = run.split()
+    if is_title_word_run(words) or is_organization(run):
+        return None
+    return " ".join(trim_title_words(words))
 
 
 def parse_title(title):
@@ -279,10 +403,10 @@ def parse_title(title):
     submitted = _SUBMITTED_BY_TITLE.match(text)
     if submitted:
         name, prefix = submitted.group("name"), submitted.group("prefix")
-    elif is_organization(text) or _BARE_NAME_TITLE.match(text):
+    elif is_organization(text) or is_bare_name(text):
         name, prefix = text, ""
     else:
-        return result
+        return parse_other_title(text, result)
     organization = organization_part(name)
     if organization is not None:
         result["submitter_type"] = SUBMITTER_ORGANIZATION
@@ -294,6 +418,44 @@ def parse_title(title):
     result["submitter_type"] = SUBMITTER_INDIVIDUAL
     result["title"] = f"{prefix}{NAME_TOKEN}"
     result["submitter_name"] = name
+    return result
+
+
+def parse_other_title(text: str, result: dict) -> dict:
+    """
+    Read a title of no known shape. A part after a dash or colon that is only a person's name makes the comment an
+    individual's; any other run of capitalized words that may be a name is replaced, so no title keeps a name.
+
+    Args:
+        text: the title with its spaces normalized
+        result: the parse so far, of type other
+
+    Returns:
+        The parse, with the title redacted and the removed names in submitter_name
+    """
+    parts = _TITLE_PART_SEPARATOR.split(text)
+    if len(parts) == 2:
+        separator = _TITLE_PART_SEPARATOR.search(text).group(0)
+        for index in (1, 0):
+            part = parts[index].strip(" .")
+            if is_bare_name(part) and not is_organization(part):
+                parts[index] = NAME_TOKEN
+                result["submitter_type"] = SUBMITTER_INDIVIDUAL
+                result["title"] = separator.join(parts)
+                result["submitter_name"] = part
+                return result
+    removed = []
+
+    def replace_run(match):
+        name = name_in_run(match.group(0))
+        if name is None:
+            return match.group(0)
+        removed.append(name)
+        return match.group(0).replace(name, NAME_TOKEN)
+
+    result["title"] = _CAPITALIZED_RUN.sub(replace_run, text)
+    if removed:
+        result["submitter_name"] = removed
     return result
 
 
@@ -327,22 +489,27 @@ def cut_signature(text: str):
     """
     last = None
     for match in _SIGN_OFF_PATTERN.finditer(text):
+        if len(text) - match.end() > _MAX_SIGNATURE_CHARACTERS:
+            continue
+        rest = (match.group("rest") or "").strip(" \t,.:;!-")
+        if len(rest.split()) > _MAX_SIGN_OFF_NAME_WORDS:
+            continue
         last = match
     if last is None:
         return text, False
     # Keep the closing word itself and nothing after it
-    closing = re.match(r"[ \t]*([A-Za-z]+(?:\s+[A-Za-z]+)*)", last.group(0))
-    kept = text[: last.start()] + (closing.group(1) if closing else "")
+    closing = last.group("closing") or last.group("casual")
+    kept = text[: last.start()] + " ".join(closing.split())
     return kept.rstrip(), True
 
 
 def replace_contacts(text: str, names: list):
     """
-    Replace email addresses, phone numbers, street addresses and the given name strings with tokens.
+    Replace email addresses, phone numbers, street addresses and the given names with tokens.
 
     Args:
         text: plain text
-        names: strings to replace with [name], longest first, as name_parts() returns them
+        names: full names to replace with [name], as name_parts() returns them
 
     Returns:
         (text, count) where count is the number of replacements made
@@ -351,14 +518,15 @@ def replace_contacts(text: str, names: list):
     for pattern, token in (
         (_EMAIL_PATTERN, EMAIL_TOKEN),
         (_STREET_ADDRESS_PATTERN, ADDRESS_TOKEN),
+        (_LOWERCASE_STREET_ADDRESS_PATTERN, ADDRESS_TOKEN),
         (_PO_BOX_PATTERN, ADDRESS_TOKEN),
         (_STATE_ZIP_PATTERN, ADDRESS_TOKEN),
         (_PHONE_PATTERN, PHONE_TOKEN),
     ):
         text, replaced = pattern.subn(token, text)
         count += replaced
-    for name in names:
-        text, replaced = re.subn(rf"(?<!\w){re.escape(name)}(?!\w)", NAME_TOKEN, text, flags=re.I)
+    for pattern in name_patterns(names):
+        text, replaced = pattern.subn(NAME_TOKEN, text)
         count += replaced
     return text, count
 
@@ -370,7 +538,7 @@ def redact_comment_text(raw, submitter_name=None) -> dict:
 
     Args:
         raw: the comment field as the API returns it, or None
-        submitter_name: the name parse_title() found in the title, or None
+        submitter_name: the name parse_title() found in the title, or a list of names, or None
 
     Returns:
         A dictionary with comment_text (None when there is no text), signature_removed and redaction_count
@@ -393,7 +561,7 @@ def redact_free_text(raw, submitter_name=None):
 
     Args:
         raw: the field as the API returns it, or None
-        submitter_name: the name parse_title() found in the comment title, or None
+        submitter_name: the name parse_title() found in the comment title, or a list of names, or None
 
     Returns:
         (text, count): the redacted text, or None for an empty value, and the number of replacements

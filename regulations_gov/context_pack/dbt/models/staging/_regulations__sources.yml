@@ -11,9 +11,9 @@ sources:
     schema: "{{ var('source_schema') }}"
     tables:
       - name: dockets
-        description: One row per configured docket.
+        description: One row per docket the connector has synced.
       - name: documents
-        description: One row per document in a configured docket, including proposed and final rules.
+        description: One row per document in a synced docket, including proposed and final rules.
       - name: comments
         description: One row per public comment, with its redacted text.
       - name: comment_attachments

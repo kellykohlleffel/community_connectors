@@ -31,10 +31,11 @@ from fivetran_connector_sdk import Operations as op
 # The paced, retrying client for the Regulations.gov API
 import regulations_client as api
 
-# The reads of one docket, the comment cursors in state, and the sync's budget and counts
+# The reads of one docket, the cursors in state, and the sync's budget and counts
 from docket_sync import (
-    COMMENTS_STATE,
+    NEXT_COMMENT_DOCKET_STATE,
     SyncProgress,
+    prepare_state,
     sync_comments,
     sync_docket,
     sync_documents,
@@ -140,7 +141,8 @@ def parse_docket_ids_config(value: str) -> list:
         value: such as "EPA-HQ-OW-2022-0114,EPA-HQ-OPPT-2020-0549"
 
     Returns:
-        The docket ids in the order given, without duplicates
+        The docket ids in the order given, without duplicates. The API reads ids in any case, so two entries that
+        differ only in case are one docket, and the first spelling is kept
 
     Raises:
         ValueError: if an entry is not shaped like a Regulations.gov docket id, or there are none or too many
@@ -154,7 +156,7 @@ def parse_docket_ids_config(value: str) -> list:
             raise ValueError(
                 "docket_ids must be comma-separated Regulations.gov docket IDs, such as EPA-HQ-OW-2022-0114"
             )
-        if docket_id not in docket_ids:
+        if docket_id.upper() not in {known.upper() for known in docket_ids}:
             docket_ids.append(docket_id)
     if not docket_ids:
         raise ValueError("Missing required configuration value: docket_ids")
@@ -232,15 +234,21 @@ def schema(configuration: dict):
     ]
 
 
-def prepare_state(state: dict):
+def comment_order(docket_ids: list, state: dict) -> list:
     """
-    Make sure the state holds a dictionary of comment cursors, in place. The state is empty on the first sync.
+    Order the dockets for reading comments. A sync that used up its detail-call budget saved the docket after the
+    one it stopped in, and the next sync starts there, so a large docket cannot hold back the others.
 
     Args:
-        state: the state from the previous sync
+        docket_ids: the configured dockets
+        state: the sync state
+
+    Returns:
+        The dockets, starting from the saved one when it is still configured
     """
-    if not isinstance(state.get(COMMENTS_STATE), dict):
-        state[COMMENTS_STATE] = {}
+    start = state.get(NEXT_COMMENT_DOCKET_STATE)
+    index = docket_ids.index(start) if start in docket_ids else 0
+    return docket_ids[index:] + docket_ids[:index]
 
 
 def save_state(state: dict, progress: SyncProgress):
@@ -260,6 +268,14 @@ def save_state(state: dict, progress: SyncProgress):
         log.warning(message)
         op.warning(message)
         progress.comments_not_found = 0
+    if progress.bad_times:
+        message = (
+            f"Stored {progress.bad_times} date value(s) as null because the API sent them in a form that is not "
+            "a date and time."
+        )
+        log.warning(message)
+        op.warning(message)
+        progress.bad_times = 0
 
     # Save the progress by checkpointing the state. This is important for ensuring that the sync process can resume
     # from the correct position in case of next sync or interruptions.
@@ -293,28 +309,52 @@ def update(configuration: dict, state: dict):
     # A docket that fails is held until the other dockets are read, so one bad docket does not stop the rest. The
     # first failure is raised at the end.
     docket_failure = None
+    failed_dockets = set()
     complete = True
+
+    def hold(docket_id, error):
+        nonlocal docket_failure
+        log.warning(
+            f"Docket {docket_id} failed and the sync fails after the other dockets: {error}"
+        )
+        failed_dockets.add(docket_id)
+        if docket_failure is None:
+            docket_failure = error
+
     try:
+        # Every docket's own row and documents first: they take few requests, and the comments may use up the
+        # sync's budget
         for docket_id in settings["docket_ids"]:
             try:
                 sync_docket(client, docket_id, progress)
-                sync_documents(client, docket_id, progress)
-                save()
+                sync_documents(client, docket_id, state, progress, save)
+            except api.RateLimitReachedError:
+                raise
+            except (api.RegulationsApiError, RecordLayoutError) as e:
+                hold(docket_id, e)
+        save()
+        docket_ids = settings["docket_ids"]
+        for docket_id in comment_order(docket_ids, state):
+            if docket_id in failed_dockets:
+                continue
+            try:
                 if not sync_comments(client, docket_id, state, progress, save):
                     complete = False
+                    state[NEXT_COMMENT_DOCKET_STATE] = docket_ids[
+                        (docket_ids.index(docket_id) + 1) % len(docket_ids)
+                    ]
                     log.info(
                         f"Read {progress.detail_calls} comment(s), the most one sync reads "
-                        "(max_detail_calls_per_sync). The next sync continues from the saved cursor."
+                        "(max_detail_calls_per_sync). The next sync continues from the saved cursor, "
+                        f"starting with docket {state[NEXT_COMMENT_DOCKET_STATE]}."
                     )
                     break
             except api.RateLimitReachedError:
                 raise
             except (api.RegulationsApiError, RecordLayoutError) as e:
-                log.warning(
-                    f"Docket {docket_id} failed and the sync fails after the other dockets: {e}"
-                )
-                if docket_failure is None:
-                    docket_failure = e
+                hold(docket_id, e)
+        if complete:
+            state.pop(NEXT_COMMENT_DOCKET_STATE, None)
     except api.RateLimitReachedError as e:
         # The hourly limit resets on the hour, so the sync ends here and the next one resumes from the cursor
         complete = False

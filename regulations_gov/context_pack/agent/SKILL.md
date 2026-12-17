@@ -60,7 +60,7 @@ Find the docket the user means from its title or id. If it is not in the result,
    where docket_id = '<docket_id>'
      and has_inline_text
      and (form_letter_id is null or comment_id in (select first_comment_id from form_letters))
-   order by submitter_type = 'organization' desc, length(comment_text) desc
+   order by submitter_type = 'organization' desc, length(comment_text) desc, comment_id
    limit 50 offset <n>;
    ```
 

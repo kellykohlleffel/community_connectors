@@ -8,11 +8,14 @@ documents as (
 ),
 
 letters as (
-  -- One normalized text submitted often enough, at enough length, to count as a form letter (dbt_project.yml vars)
-  select normalized_text, md5(normalized_text) as form_letter_id
+  -- One normalized text posted as separate comments on one docket often enough, at enough length, to count as a form
+  -- letter (dbt_project.yml vars). Campaign entries are the agency's own grouping and are left out.
+  select docket_id, normalized_text, md5(docket_id || ':' || normalized_text) as form_letter_id
   from comments
-  where has_inline_text and length(normalized_text) >= {{ var('form_letter_min_chars') }}
-  group by normalized_text
+  where has_inline_text
+    and submitter_type <> 'mass_campaign'
+    and length(normalized_text) >= {{ var('form_letter_min_chars') }}
+  group by docket_id, normalized_text
   having count(*) >= {{ var('form_letter_min_comments') }}
 )
 
@@ -28,7 +31,7 @@ select
   c.title,
   c.comment_text,
   c.has_inline_text,
-  case when c.has_inline_text then l.form_letter_id end as form_letter_id,
+  case when c.has_inline_text and c.submitter_type <> 'mass_campaign' then l.form_letter_id end as form_letter_id,
   c.submitter_type = 'mass_campaign' as is_mass_campaign,
   c.duplicate_comments as submissions,
   c.attachment_count,
@@ -43,4 +46,5 @@ from comments as c
 left join documents as d
   on c.document_id = d.document_id
 left join letters as l
-  on c.normalized_text = l.normalized_text
+  on c.docket_id = l.docket_id
+  and c.normalized_text = l.normalized_text
