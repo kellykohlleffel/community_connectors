@@ -138,8 +138,8 @@ _TITLE_WORDS = frozenset(
     "Transcript".split()
 )
 # After "letter of" or "comments of", a word that starts a subject rather than a name ("Letter of Support from
-# ..."). The submitter is then the one named after a later "from" or "by"; with no such word, the whole subject is
-# removed as a name, which errs toward removing text.
+# ..."). The submitter is then the one named after the last "from" or "by"; with no such word, the title is read as
+# a title of no known shape.
 _OF_SUBJECT_WORDS = frozenset(
     "support opposition concern concerns intent objection objections appeal interest inquiry".split()
 )
@@ -147,16 +147,22 @@ _OF_PREFIX = re.compile(r"\b(?:comments?|letter)\s+of\s+$", re.IGNORECASE)
 _FROM_OR_BY = re.compile(r"\s(?:from|by)\s+", re.IGNORECASE)
 # A title that is a single word in capitals ("SMITH"), which may be a surname as well as an abbreviation
 _CAPITALS_WORD_TITLE = re.compile(r"^[A-Z][A-Z'.-]+$")
+# A submitter written as a lowercase description rather than a name ("a concerned citizen")
+_DESCRIPTION_ARTICLES = ("a", "an")
+# A person named with the organization they belong to ("Avery Example of the Example Water Board")
+_PERSON_OF_ORGANIZATION = re.compile(r"^(?P<person>.+?)\s+of\s+(?P<organization>.+)$")
+# A leading article, taken off an organization's name so "the Example Board" and "Example Board" group together
+_LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
 _ORGANIZATION_UNKNOWN = re.compile(r"\b(?:unknown|not\s+identified)\b", re.IGNORECASE)
 
 # Contact details in free text
 _EMAIL_PATTERN = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-# A North American phone number: optional +1, a three-digit area code with or without a pair of parentheses, then
-# 3 and 4 digits, separated by spaces, dots or hyphens. It may touch letters or hyphens ("tel:", "cell-"), but not
-# other digits. Bare ten-digit runs are included; FR document numbers such as 2023-05471 and docket and comment ids
+# A North American phone number: optional +1, a three-digit area code with or without parentheses (or with only
+# the closing one), then 3 and 4 digits, separated by spaces, dots or hyphens. It may touch letters or hyphens
+# ("tel:", "cell-"), but not other digits. Bare ten-digit runs are included; FR document numbers such as 2023-05471 and docket and comment ids
 # group their digits in fours and fives, so they do not match.
 _PHONE_PATTERN = re.compile(
-    r"(?<!\d)(?:\+?1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)"
+    r"(?<!\d)(?:\+?1[\s.-]?)?(?:\(?\d{3}\)[\s.-]?|\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)"
 )
 _STREET_SUFFIXES = (
     "Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct|Place|Pl|Highway|Hwy|"
@@ -219,6 +225,30 @@ def is_organization(name: str) -> bool:
     return bool(_ORGANIZATION_PATTERN.search(name))
 
 
+def split_name(name: str) -> list:
+    """
+    Split a submitter name into the parts judged one by one: around commas, slashes, " - " and "on behalf of", and
+    a person's name from the organization after "of" ("Avery Example of the Example Water Board").
+
+    Args:
+        name: a submitter name
+
+    Returns:
+        The non-empty parts
+    """
+    parts = []
+    for part in _NAME_PART_SEPARATORS.split(name or ""):
+        part = part.strip(" .")
+        of = _PERSON_OF_ORGANIZATION.match(part)
+        person = of.group("person") if of else ""
+        is_person = is_bare_name(person) and not is_organization(person)
+        if is_person and is_organization(of.group("organization")):
+            parts.extend((person, of.group("organization")))
+        elif part:
+            parts.append(part)
+    return parts
+
+
 def organization_part(name: str):
     """
     Keep the organization from a submitter name and drop any person named with it.
@@ -227,10 +257,10 @@ def organization_part(name: str):
         name: such as "Example Water Utility" or "A Person, Director, Example Water Utility"
 
     Returns:
-        The parts that are organizations, joined with "; ", or None when no part is one
+        The parts that are organizations, each without a leading "the", joined with "; ", or None when no part is
+        one
     """
-    parts = [part.strip(" .") for part in _NAME_PART_SEPARATORS.split(name or "")]
-    kept = [part for part in parts if part and is_organization(part)]
+    kept = [_LEADING_THE.sub("", part) for part in split_name(name) if is_organization(part)]
     return "; ".join(kept) if kept else None
 
 
@@ -244,8 +274,7 @@ def person_part(name: str):
     Returns:
         Those parts joined with a space, or None when every part is an organization's
     """
-    parts = [part.strip(" .") for part in _NAME_PART_SEPARATORS.split(name or "")]
-    dropped = [part for part in parts if part and not is_organization(part)]
+    dropped = [part for part in split_name(name) if not is_organization(part)]
     return " ".join(dropped) if dropped else None
 
 
@@ -265,39 +294,38 @@ def name_parts(names) -> list:
     return sorted(found, key=len, reverse=True)
 
 
-def name_patterns(names: list, field_names=()) -> list:
+def name_patterns(names: list) -> list:
     """
     Build the patterns that find a submitter's name in text.
 
-    A full name is found in any case, with its words joined by spaces or underscores. A single word of it is found
-    as written, capitalized (first letter only) and in capitals, so a submitter named "Will Price" does not remove
-    "will" or "price" from the comment, and one named "JANE DOE" has "Jane" removed too. A word written all in
-    lowercase is found on its own only when it comes from the API's name fields ("jane doe" removes "Jane" and
-    "DOE"); in a title, lowercase words are more often a phrase ("a concerned citizen") than a name.
+    A name of two or more words is found in any case, with its words joined by spaces or underscores. A single word
+    of it, and a name of one word, is found as written (unless all lowercase), capitalized and in capitals, so a
+    submitter named "Will Price" does not remove "will" or "price" from the comment, one named "JANE DOE" has "Jane"
+    removed too, and one entered as "jane doe" still has "Jane" and "DOE" removed. Document words such as
+    "Proposed" or "Rule" are never removed on their own.
 
     Args:
-        names: full names read from the title, as name_parts() returns them
-        field_names: full names read from the API's first and last name fields
+        names: full names, as name_parts() returns them
 
     Returns:
         Compiled patterns, full names first, then single words longest first
     """
     full_patterns = []
     words = set()
-    field_names = set(name_parts(list(field_names)))
-    for name in name_parts(list(names) + list(field_names)):
+    for name in names:
         parts = [part.strip(".,()") for part in re.split(r"[\s,]+", name)]
         parts = [part for part in parts if part]
         if not parts:
             continue
-        joined = r"[\s_]+".join(re.escape(part) for part in parts)
-        full_patterns.append(
-            re.compile(rf"(?<![A-Za-z0-9]){joined}\.?(?![A-Za-z0-9])", re.IGNORECASE)
-        )
+        if len(parts) > 1:
+            joined = r"[\s_]+".join(re.escape(part) for part in parts)
+            full_patterns.append(
+                re.compile(rf"(?<![A-Za-z0-9]){joined}\.?(?![A-Za-z0-9])", re.IGNORECASE)
+            )
         for part in parts:
             if len(part) < _MIN_NAME_PART_LENGTH or not part[:1].isalpha():
                 continue
-            if part.islower() and name not in field_names:
+            if part.title() in _TITLE_WORDS or part.lower() in _OF_SUBJECT_WORDS:
                 continue
             words.update({part.upper(), part[:1].upper() + part[1:].lower()})
             if not part.islower():
@@ -422,7 +450,13 @@ def parse_title(title):
     if submitted:
         name, prefix = submitted.group("name"), submitted.group("prefix")
         if _OF_PREFIX.search(prefix):
-            name, prefix = split_of_subject(name, prefix)
+            split = split_of_subject(name, prefix)
+            if split is None:
+                return parse_other_title(text, result)
+            name, prefix = split
+        if name.islower() and name.split()[0] in _DESCRIPTION_ARTICLES:
+            # "Comment submitted by a concerned citizen" describes the submitter without naming anyone
+            return result
     elif is_organization(text) or is_bare_name(text):
         name, prefix = text, ""
     else:
@@ -450,16 +484,17 @@ def split_of_subject(name: str, prefix: str):
         prefix: such as "Letter of "
 
     Returns:
-        (name, prefix): when the text opens with a subject word and names someone after "from" or "by", that name,
-        with the subject moved into the prefix; otherwise the arguments unchanged
+        (name, prefix): the arguments unchanged when the text does not open with a subject word; when it does, the
+        name after the last "from" or "by", with the subject moved into the prefix. None for a subject that names
+        no one after "from" or "by"
     """
     first_word = name.split()[0].strip(",:;").lower()
     if first_word not in _OF_SUBJECT_WORDS and first_word.title() not in _TITLE_WORDS:
         return name, prefix
-    author = _FROM_OR_BY.search(name)
-    if author is None:
-        return name, prefix
-    return name[author.end() :], prefix + name[: author.end()]
+    authors = list(_FROM_OR_BY.finditer(name))
+    if not authors:
+        return None
+    return name[authors[-1].end() :], prefix + name[: authors[-1].end()]
 
 
 def parse_other_title(text: str, result: dict) -> dict:
@@ -475,8 +510,9 @@ def parse_other_title(text: str, result: dict) -> dict:
         The parse, with the title redacted and the removed names in submitter_name
     """
     if _CAPITALS_WORD_TITLE.match(text) and text.strip(".").title() not in _TITLE_WORDS:
+        # The title is removed in case it is a surname, but the word is left in the comment text, where an
+        # abbreviation or topic ("PFAS", "EPA") is far more common
         result["title"] = NAME_TOKEN
-        result["submitter_name"] = text.strip(".")
         return result
     parts = _TITLE_PART_SEPARATOR.split(text)
     if len(parts) == 2:
@@ -548,14 +584,13 @@ def cut_signature(text: str):
     return kept.rstrip(), True
 
 
-def replace_contacts(text: str, names: list, field_names=()):
+def replace_contacts(text: str, names: list):
     """
     Replace email addresses, phone numbers, street addresses and the given names with tokens.
 
     Args:
         text: plain text
-        names: full names read from the title, replaced with [name]
-        field_names: full names read from the API's name fields, replaced with [name]
+        names: full names to replace with [name], as name_parts() returns them
 
     Returns:
         (text, count) where count is the number of replacements made
@@ -571,13 +606,13 @@ def replace_contacts(text: str, names: list, field_names=()):
     ):
         text, replaced = pattern.subn(token, text)
         count += replaced
-    for pattern in name_patterns(names, field_names):
+    for pattern in name_patterns(names):
         text, replaced = pattern.subn(NAME_TOKEN, text)
         count += replaced
     return text, count
 
 
-def redact_comment_text(raw, submitter_name=None, field_names=()) -> dict:
+def redact_comment_text(raw, submitter_name=None) -> dict:
     """
     Produce the comment text that is written: HTML stripped, signature dropped, contacts and the submitter's name
     replaced.
@@ -585,7 +620,6 @@ def redact_comment_text(raw, submitter_name=None, field_names=()) -> dict:
     Args:
         raw: the comment field as the API returns it, or None
         submitter_name: the name parse_title() found in the title, or a list of names, or None
-        field_names: the names read from the API's first and last name fields
 
     Returns:
         A dictionary with comment_text (None when there is no text), signature_removed and redaction_count
@@ -594,7 +628,7 @@ def redact_comment_text(raw, submitter_name=None, field_names=()) -> dict:
         return {"comment_text": None, "signature_removed": False, "redaction_count": 0}
     text = strip_html(raw)
     text, cut = cut_signature(text)
-    text, count = replace_contacts(text, name_parts(submitter_name), name_parts(field_names))
+    text, count = replace_contacts(text, name_parts(submitter_name))
     return {
         "comment_text": text or None,
         "signature_removed": cut,
@@ -602,14 +636,13 @@ def redact_comment_text(raw, submitter_name=None, field_names=()) -> dict:
     }
 
 
-def redact_free_text(raw, submitter_name=None, field_names=()):
+def redact_free_text(raw, submitter_name=None):
     """
     Redact a short field such as an attachment title: contacts and the submitter's name replaced.
 
     Args:
         raw: the field as the API returns it, or None
         submitter_name: the name parse_title() found in the comment title, or a list of names, or None
-        field_names: the names read from the API's first and last name fields
 
     Returns:
         (text, count): the redacted text, or None for an empty value, and the number of replacements
@@ -617,4 +650,4 @@ def redact_free_text(raw, submitter_name=None, field_names=()):
     if not isinstance(raw, str) or not raw.strip():
         return None, 0
     text = " ".join(strip_html(raw).split())
-    return replace_contacts(text, name_parts(submitter_name), name_parts(field_names))
+    return replace_contacts(text, name_parts(submitter_name))

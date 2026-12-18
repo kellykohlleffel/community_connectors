@@ -78,7 +78,7 @@ The sources were read on 2026-12-16; the quotes are in `evidence/regulations_gov
 
 ## Checked questions
 
-Each answer below was recorded on the 2026-12-17 build of the full sync of both dockets. Use the SQL as the pattern for the same question; when the data changes, the numbers change with it.
+Each answer below was recorded on the 2026-12-18 build of the full sync of both dockets. Use the SQL as the pattern for the same question; when the data changes, the numbers change with it.
 
 ### 1. How much of each docket is loaded?
 
@@ -96,7 +96,7 @@ order by docket_id;
 
 | docket_id | documents_loaded | comments_loaded | submissions_loaded | first_posted_day | last_posted_day |
 |---|---|---|---|---|---|
-| EPA-HQ-OPPT-2020-0549 | 197 | 783 | 9365 | 2021-06-29 | 2026-12-11 |
+| EPA-HQ-OPPT-2020-0549 | 197 | 786 | 9368 | 2021-06-29 | 2026-12-18 |
 | EPA-HQ-OW-2022-0114 | 2129 | 1629 | 53692 | 2022-03-08 | 2024-08-21 |
 
 ### 2. How many comments and submissions does each docket have, and how many came through mass mail campaigns?
@@ -115,7 +115,7 @@ order by docket_id;
 
 | docket_id | comments | submissions | campaign_entries | campaign_submissions |
 |---|---|---|---|---|
-| EPA-HQ-OPPT-2020-0549 | 783 | 9365 | 3 | 8586 |
+| EPA-HQ-OPPT-2020-0549 | 786 | 9368 | 3 | 8586 |
 | EPA-HQ-OW-2022-0114 | 1629 | 53692 | 23 | 52086 |
 
 ### 3. Who submitted the comments on each docket?
@@ -134,8 +134,8 @@ order by docket_id, comments desc, submitter_type;
 | docket_id | submitter_type | comments | submissions |
 |---|---|---|---|
 | EPA-HQ-OPPT-2020-0549 | individual | 470 | 470 |
-| EPA-HQ-OPPT-2020-0549 | organization | 224 | 223 |
-| EPA-HQ-OPPT-2020-0549 | anonymous | 86 | 86 |
+| EPA-HQ-OPPT-2020-0549 | organization | 226 | 225 |
+| EPA-HQ-OPPT-2020-0549 | anonymous | 87 | 87 |
 | EPA-HQ-OPPT-2020-0549 | mass_campaign | 3 | 8586 |
 | EPA-HQ-OW-2022-0114 | individual | 1242 | 1242 |
 | EPA-HQ-OW-2022-0114 | organization | 306 | 306 |
@@ -179,5 +179,5 @@ order by docket_id;
 
 | docket_id | comments | with_inline_text | attachment_only | withdrawn | inline_text_share |
 |---|---|---|---|---|---|
-| EPA-HQ-OPPT-2020-0549 | 783 | 325 | 457 | 1 | 0.415 |
+| EPA-HQ-OPPT-2020-0549 | 786 | 327 | 458 | 1 | 0.416 |
 | EPA-HQ-OW-2022-0114 | 1629 | 1304 | 325 | 0 | 0.800 |

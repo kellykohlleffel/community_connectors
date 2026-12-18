@@ -5,7 +5,7 @@ submitter's name, address, email or phone, is never written because no builder n
 """
 
 # For checking that a date field holds a time the destination can store
-from datetime import datetime
+from datetime import datetime, timezone
 
 # For serializing the docket keywords and an attachment's file formats as JSON text
 import json
@@ -158,7 +158,8 @@ def is_utc_time(value) -> bool:
     """
     Check that a value is a time with a UTC offset in a form the SDK writes to a UTC_DATETIME column: date, "T" or a
     space, hours, minutes and seconds, optional fractional seconds, and an offset or Z, such as 2024-03-01T15:00:00Z.
-    The check reads the value the way the SDK does, so a value it accepts is never refused by the write.
+    The check reads the value the way the SDK does and converts it to UTC, which fails for a time outside years 1 to
+    9999 in UTC, as the SDK's conversion does.
 
     Args:
         value: a row value
@@ -171,8 +172,8 @@ def is_utc_time(value) -> bool:
     text = value.strip().replace(" ", "T", 1)
     time_format = "%Y-%m-%dT%H:%M:%S.%f%z" if "." in text else "%Y-%m-%dT%H:%M:%S%z"
     try:
-        datetime.strptime(text, time_format)
-    except ValueError:
+        datetime.strptime(text, time_format).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return False
     return True
 
@@ -329,10 +330,7 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
         for part in (as_str(attributes.get("firstName")), as_str(attributes.get("lastName")))
         if part
     )
-    names = {
-        "names": redact.name_parts(submitter["submitter_name"]),
-        "field_names": redact.name_parts(detail_name),
-    }
+    names = redact.name_parts(submitter["submitter_name"]) + redact.name_parts(detail_name)
     organization = submitter["submitter_organization"]
     submitter_type = submitter["submitter_type"]
     # The organization field is kept only when it names an organization; a person's name in it is dropped
@@ -342,27 +340,26 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
         if submitter_type in (redact.SUBMITTER_INDIVIDUAL, redact.SUBMITTER_OTHER):
             submitter_type = redact.SUBMITTER_ORGANIZATION
 
+    # The list record carries the posting time too, which stands in when the detail's is missing or malformed
+    posted_date = as_str(attributes.get("postedDate"))
+    if not is_utc_time(posted_date) and is_utc_time(listed_attributes.get("postedDate")):
+        posted_date = listed_attributes["postedDate"].strip()
+
     withdrawn = as_bool(attributes.get("withdrawn"))
     if withdrawn is None:
         withdrawn = as_bool(listed_attributes.get("withdrawn"))
     if withdrawn:
         text = {"comment_text": None, "signature_removed": False, "redaction_count": 0}
     else:
-        text = redact.redact_comment_text(
-            attributes.get("comment"), names["names"], names["field_names"]
-        )
+        text = redact.redact_comment_text(attributes.get("comment"), names)
     reason_withdrawn, reason_count = redact.redact_free_text(
-        attributes.get("reasonWithdrawn"), names["names"], names["field_names"]
+        attributes.get("reasonWithdrawn"), names
     )
 
     attachment_rows = []
     if not withdrawn:
         for attachment in attachments:
-            attachment_rows.append(
-                build_attachment_row(
-                    listed["id"], attachment, names["names"], names["field_names"]
-                )
-            )
+            attachment_rows.append(build_attachment_row(listed["id"], attachment, names))
 
     comment_row = {
         "id": listed["id"],
@@ -385,7 +382,7 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
         "attachment_count": len(attachment_rows),
         "withdrawn": bool(withdrawn),
         "reason_withdrawn": reason_withdrawn,
-        "posted_date": as_str(attributes.get("postedDate")),
+        "posted_date": posted_date,
         "receive_date": as_str(attributes.get("receiveDate")),
         "postmark_date": as_str(attributes.get("postmarkDate")),
         "last_modified_date": last_modified,
@@ -394,21 +391,20 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
     return comment_row, attachment_rows
 
 
-def build_attachment_row(comment_id: str, attachment: dict, names=(), field_names=()) -> dict:
+def build_attachment_row(comment_id: str, attachment: dict, submitter_name) -> dict:
     """
     Build a comment_attachments row: the file's metadata and link. The file itself is never fetched.
 
     Args:
         comment_id: the comment the attachment belongs to
         attachment: an attachment object from the detail response
-        names: the names read from the comment title, removed from the attachment title
-        field_names: the names read from the comment's name fields, removed from the attachment title
+        submitter_name: the names read for the comment, removed from the attachment title
 
     Returns:
         The row
     """
     attributes = attributes_of(attachment)
-    title, count = redact.redact_free_text(attributes.get("title"), names, field_names)
+    title, count = redact.redact_free_text(attributes.get("title"), submitter_name)
     formats = []
     file_formats = attributes.get("fileFormats")
     for entry in file_formats if isinstance(file_formats, list) else []:

@@ -331,9 +331,14 @@ def write_comment(
     comment_row, attachment_rows = build_comment_rows(record, detail, attachments, docket_id)
     missing = missing_required_time(COMMENTS_TABLE, comment_row)
     if missing is not None:
-        # The comment is skipped and the cursor moves past it; it is read again when its record changes
-        log.warning(f"Comment {record['id']} has no valid {missing}; skipped")
+        # The comment is skipped and the cursor moves past it; it is read again when its record changes. A
+        # withdrawn comment's text must not stay in the destination, so any row written for it earlier is deleted.
         progress.comments_without_posted_date += 1
+        if comment_row["withdrawn"]:
+            log.warning(f"Comment {record['id']} is withdrawn and has no valid {missing}; deleted")
+            delete_comment(record["id"], state)
+        else:
+            log.warning(f"Comment {record['id']} has no valid {missing}; skipped")
         return False
 
     current = sorted({row["attachment_id"] for row in attachment_rows})
@@ -361,6 +366,28 @@ def write_comment(
     else:
         state[ATTACHMENTS_STATE].pop(record["id"], None)
     return True
+
+
+def delete_comment(comment_id: str, state: dict):
+    """
+    Delete a comment's row and every attachment row written for it.
+
+    Args:
+        comment_id: the comment
+        state: the sync state, whose attachment ids for the comment are removed
+    """
+    for attachment_id in state[ATTACHMENTS_STATE].pop(comment_id, None) or []:
+        # The 'delete' operation marks a row as deleted in the destination table.
+        # The first argument is the name of the destination table.
+        # The second argument is a dictionary containing the primary key of the row.
+        op.delete(
+            table=COMMENT_ATTACHMENTS_TABLE,
+            keys={"comment_id": comment_id, "attachment_id": attachment_id},
+        )
+    # The 'delete' operation marks a row as deleted in the destination table.
+    # The first argument is the name of the destination table.
+    # The second argument is a dictionary containing the primary key of the row.
+    op.delete(table=COMMENTS_TABLE, keys={"id": comment_id})
 
 
 def sync_comments(client, docket_id: str, state: dict, progress: SyncProgress, save) -> bool:

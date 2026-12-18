@@ -299,8 +299,10 @@ models:
       - name: open_for_comment
         data_type: boolean
         description: True when Regulations.gov showed the document open for comment when the connector last wrote its
-          row, which it does when the document changes. To tell whether the period is open now, check that
-          comment_start_at is before the current time and comment_end_at is after it.
+          row, which it does when the document changes. To tell whether the period is open now, compare with the
+          current UTC time (now() at time zone 'UTC', because both columns are UTC without a time zone). The period
+          is open when comment_start_at is before it and comment_end_at is after it. When either date is null, use
+          open_for_comment and say it is as of the document's last change.
       - name: is_withdrawn
         data_type: boolean
         description: True when the document was withdrawn.
