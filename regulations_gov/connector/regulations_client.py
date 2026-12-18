@@ -314,6 +314,32 @@ def is_error_document(response) -> bool:
     return isinstance(body, dict) and isinstance(body.get("errors"), list)
 
 
+def attachments_complete(record: dict, attachments: list) -> bool:
+    """
+    Check that the attachment objects a detail response included are every attachment its comment lists.
+
+    Args:
+        record: the comment's data object
+        attachments: the attachment objects fetch_comment() kept
+
+    Returns:
+        True when the comment's relationships list its attachment ids and each one was included with its
+        attributes. False when the list is missing or malformed, or an attachment it names was not usable, so the
+        response cannot show that an attachment was removed.
+    """
+    relationships = record.get("relationships")
+    linked = relationships.get("attachments") if isinstance(relationships, dict) else None
+    listed = linked.get("data") if isinstance(linked, dict) else None
+    if not isinstance(listed, list):
+        return False
+    listed_ids = set()
+    for item in listed:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            return False
+        listed_ids.add(item["id"])
+    return listed_ids <= {item["id"] for item in attachments}
+
+
 def is_resource(item) -> bool:
     """
     Check the shape of one resource object in a response.

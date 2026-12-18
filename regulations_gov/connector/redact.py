@@ -105,8 +105,6 @@ _ORGANIZATION_PATTERN = re.compile(
     r"\b(?:" + "|".join(re.escape(marker) for marker in ORGANIZATION_MARKERS) + r")\b\.?",
     re.IGNORECASE,
 )
-# A name that is one all-capital word, such as EPA or NRDC, is an agency's or organization's abbreviation
-_ACRONYM_PATTERN = re.compile(r"[A-Z][A-Z&]{1,9}\Z")
 # A submitter field can name a person and an organization together ("Name, Title, Organization" or "Name on behalf
 # of Organization"). Each part is judged on its own, so the person's part is dropped and the organization's kept.
 _NAME_PART_SEPARATORS = re.compile(r"\s*(?:[,;/|]|\s-\s|\s+on behalf of\s+)\s*", re.IGNORECASE)
@@ -139,16 +137,22 @@ _TITLE_WORDS = frozenset(
     "Response Rule Section Statement Study Submission Summary Supplemental Supporting Table Testimony "
     "Transcript".split()
 )
+# After "letter of" or "comments of", a word that starts a subject rather than a name ("Letter of Support for the
+# Proposed Rule"). Such a title is read as a title of no known shape.
+_OF_SUBJECT_WORDS = frozenset(
+    "a an the support opposition concern concerns intent objection objections appeal interest inquiry".split()
+)
+_OF_PREFIX = re.compile(r"\b(?:comments?|letter)\s+of\s+$", re.IGNORECASE)
 _ORGANIZATION_UNKNOWN = re.compile(r"\b(?:unknown|not\s+identified)\b", re.IGNORECASE)
 
 # Contact details in free text
 _EMAIL_PATTERN = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-# A North American phone number: optional +1, a three-digit area code with or without parentheses, then 3 and 4
-# digits, separated by spaces, dots or hyphens. It may touch letters or hyphens ("tel:", "cell-"), but not other
+# A North American phone number: optional +1, a three-digit area code with or without parentheses (or with only
+# the closing one), then 3 and 4 digits, separated by spaces, dots or hyphens. It may touch letters or hyphens ("tel:", "cell-"), but not other
 # digits. Bare ten-digit runs are included; FR document numbers such as 2023-05471 and docket and comment ids
 # group their digits in fours and fives, so they do not match.
 _PHONE_PATTERN = re.compile(
-    r"(?<!\d)(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)"
+    r"(?<!\d)(?:\+?1[\s.-]?)?(?:\(?\d{3}\)[\s.-]?|\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)"
 )
 _STREET_SUFFIXES = (
     "Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct|Place|Pl|Highway|Hwy|"
@@ -204,10 +208,11 @@ def is_organization(name: str) -> bool:
         name: a name taken from a title or the organization field
 
     Returns:
-        True when the name contains an organization marker as a whole word, or is one all-capital abbreviation
+        True when the name contains an organization marker as a whole word. An all-capital word alone, such as an
+        abbreviation, is not enough: a surname written in capitals has the same shape.
     """
     name = (name or "").strip(" .")
-    return bool(_ORGANIZATION_PATTERN.search(name) or _ACRONYM_PATTERN.match(name))
+    return bool(_ORGANIZATION_PATTERN.search(name))
 
 
 def organization_part(name: str):
@@ -261,8 +266,9 @@ def name_patterns(names: list) -> list:
     Build the patterns that find a submitter's name in text.
 
     A full name is found in any case, with its words joined by spaces or underscores. A single word of it is found
-    only as written in the name or in capitals, so a submitter named "Will Price" does not remove "will" or "price"
-    from the comment.
+    capitalized, in capitals, or as written in the name when that is not all lowercase, so a submitter named
+    "Will Price" does not remove "will" or "price" from the comment, and one entered as "jane doe" still has "Jane"
+    and "DOE" removed.
 
     Args:
         names: full names, as name_parts() returns them
@@ -282,8 +288,10 @@ def name_patterns(names: list) -> list:
             re.compile(rf"(?<![A-Za-z0-9]){joined}\.?(?![A-Za-z0-9])", re.IGNORECASE)
         )
         for part in parts:
-            if len(part) >= _MIN_NAME_PART_LENGTH and part[:1].isupper():
-                words.update({part, part.upper()})
+            if len(part) >= _MIN_NAME_PART_LENGTH and part[:1].isalpha():
+                words.update({part[:1].upper() + part[1:], part.upper()})
+                if not part.islower():
+                    words.add(part)
     word_patterns = [
         re.compile(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])")
         for word in sorted(words, key=len, reverse=True)
@@ -401,6 +409,10 @@ def parse_title(title):
         return result
 
     submitted = _SUBMITTED_BY_TITLE.match(text)
+    if submitted and _OF_PREFIX.search(submitted.group("prefix")):
+        first_word = submitted.group("name").split()[0].strip(".,:;").lower()
+        if first_word in _OF_SUBJECT_WORDS or first_word.title() in _TITLE_WORDS:
+            return parse_other_title(text, result)
     if submitted:
         name, prefix = submitted.group("name"), submitted.group("prefix")
     elif is_organization(text) or is_bare_name(text):

@@ -166,6 +166,9 @@ def is_utc_time(value) -> bool:
     """
     if not isinstance(value, str):
         return False
+    # Python before 3.11 does not read a trailing Z, which every API time carries
+    if value.endswith(("Z", "z")):
+        value = value[:-1] + "+00:00"
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
@@ -173,9 +176,14 @@ def is_utc_time(value) -> bool:
     return parsed.tzinfo is not None
 
 
+# Time columns a row cannot be written without: the comment's posting time orders and dates every comment
+REQUIRED_TIMES = {"comments": ("posted_date",)}
+
+
 def clear_bad_times(table: str, row: dict) -> int:
     """
     Store null in place of any UTC_DATETIME value that is not a time, so one malformed field cannot stop the sync.
+    A required time (REQUIRED_TIMES) that is missing or malformed fails the record instead.
 
     Args:
         table: the destination table
@@ -183,7 +191,15 @@ def clear_bad_times(table: str, row: dict) -> int:
 
     Returns:
         How many values were cleared
+
+    Raises:
+        RecordLayoutError: when a required time is missing or not a time
     """
+    for column in REQUIRED_TIMES.get(table, ()):
+        if not is_utc_time(row.get(column)):
+            raise RecordLayoutError(
+                f"{table} record {row.get('id')} has no valid {column}, which every row needs"
+            )
     cleared = 0
     for column, column_type in TABLE_CONFIG[table]["columns"].items():
         value = row.get(column)

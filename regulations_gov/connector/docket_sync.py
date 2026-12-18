@@ -62,6 +62,9 @@ class SyncProgress:
         self.comments_not_found = 0
         # Date values stored as null because they were not times, since the last checkpoint
         self.bad_times = 0
+        # Comments whose detail response did not include every attachment it lists, so no attachment row of theirs
+        # was deleted, since the last checkpoint
+        self.attachments_unconfirmed = 0
 
     def budget_left(self) -> bool:
         """
@@ -328,6 +331,11 @@ def write_comment(
 
     current = sorted({row["attachment_id"] for row in attachment_rows})
     previous = state[ATTACHMENTS_STATE].get(record["id"])
+    if not comment_row["withdrawn"] and not api.attachments_complete(detail, attachments):
+        # A response that does not show every attachment the comment lists cannot show that one was removed, so
+        # the rows already written are kept, and the next change to the comment reads them again
+        progress.attachments_unconfirmed += 1
+        current = sorted(set(previous or []) | set(current))
     for attachment_id in sorted(set(previous or []) - set(current)):
         # The 'delete' operation marks a row as deleted in the destination table.
         # The first argument is the name of the destination table.

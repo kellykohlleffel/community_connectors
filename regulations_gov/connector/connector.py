@@ -10,6 +10,9 @@ See the Technical Reference documentation (https://fivetran.com/docs/connector-s
 and the Best Practices documentation (https://fivetran.com/docs/connector-sdk#connectordevelopmentbestpractices) for details
 """
 
+# For comparing a docket's comment cursor before and after its turn
+import copy
+
 # For reading configuration from a JSON file
 import json
 
@@ -33,6 +36,7 @@ import regulations_client as api
 
 # The reads of one docket, the cursors in state, and the sync's budget and counts
 from docket_sync import (
+    COMMENTS_STATE,
     NEXT_COMMENT_DOCKET_STATE,
     SyncProgress,
     prepare_state,
@@ -268,6 +272,14 @@ def save_state(state: dict, progress: SyncProgress):
         log.warning(message)
         op.warning(message)
         progress.comments_not_found = 0
+    if progress.attachments_unconfirmed:
+        message = (
+            f"Kept the attachment rows of {progress.attachments_unconfirmed} comment(s) whose detail response did "
+            "not include every attachment the comment lists, so no attachment of theirs was deleted."
+        )
+        log.warning(message)
+        op.warning(message)
+        progress.attachments_unconfirmed = 0
     if progress.bad_times:
         message = (
             f"Stored {progress.bad_times} date value(s) as null because the API sent them in a form that is not "
@@ -334,15 +346,22 @@ def update(configuration: dict, state: dict):
                 hold(docket_id, e)
         save()
         docket_ids = settings["docket_ids"]
+
+        def start_next_sync_after(docket_id, cursor_before):
+            # The next sync starts with the docket after this one when this one's comment cursor moved, and with
+            # this one again when it did not, so a docket whose turn ends before its first comment keeps its turn
+            if state[COMMENTS_STATE].get(docket_id) != cursor_before:
+                docket_id = docket_ids[(docket_ids.index(docket_id) + 1) % len(docket_ids)]
+            state[NEXT_COMMENT_DOCKET_STATE] = docket_id
+
         for docket_id in comment_order(docket_ids, state):
             if docket_id in failed_dockets:
                 continue
+            cursor_before = copy.deepcopy(state[COMMENTS_STATE].get(docket_id))
             try:
                 if not sync_comments(client, docket_id, state, progress, save):
                     complete = False
-                    state[NEXT_COMMENT_DOCKET_STATE] = docket_ids[
-                        (docket_ids.index(docket_id) + 1) % len(docket_ids)
-                    ]
+                    start_next_sync_after(docket_id, cursor_before)
                     log.info(
                         f"Read {progress.detail_calls} comment(s), the most one sync reads "
                         "(max_detail_calls_per_sync). The next sync continues from the saved cursor, "
@@ -350,6 +369,8 @@ def update(configuration: dict, state: dict):
                     )
                     break
             except api.RateLimitReachedError:
+                # As when the budget runs out, so a stop on the hourly limit does not give one docket every sync
+                start_next_sync_after(docket_id, cursor_before)
                 raise
             except (api.RegulationsApiError, RecordLayoutError) as e:
                 hold(docket_id, e)

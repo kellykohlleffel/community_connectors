@@ -133,12 +133,12 @@ order by docket_id, comments desc, submitter_type;
 
 | docket_id | submitter_type | comments | submissions |
 |---|---|---|---|
-| EPA-HQ-OPPT-2020-0549 | individual | 463 | 463 |
-| EPA-HQ-OPPT-2020-0549 | organization | 231 | 230 |
+| EPA-HQ-OPPT-2020-0549 | individual | 470 | 470 |
+| EPA-HQ-OPPT-2020-0549 | organization | 224 | 223 |
 | EPA-HQ-OPPT-2020-0549 | anonymous | 86 | 86 |
 | EPA-HQ-OPPT-2020-0549 | mass_campaign | 3 | 8586 |
-| EPA-HQ-OW-2022-0114 | individual | 1239 | 1239 |
-| EPA-HQ-OW-2022-0114 | organization | 309 | 309 |
+| EPA-HQ-OW-2022-0114 | individual | 1242 | 1242 |
+| EPA-HQ-OW-2022-0114 | organization | 306 | 306 |
 | EPA-HQ-OW-2022-0114 | anonymous | 58 | 58 |
 | EPA-HQ-OW-2022-0114 | mass_campaign | 23 | 52086 |
 
