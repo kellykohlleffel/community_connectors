@@ -272,6 +272,14 @@ def save_state(state: dict, progress: SyncProgress):
         log.warning(message)
         op.warning(message)
         progress.comments_not_found = 0
+    if progress.comments_without_posted_date:
+        message = (
+            f"Skipped {progress.comments_without_posted_date} comment(s) whose posting date was missing or not a "
+            "date and time. A comment is read again when its record changes."
+        )
+        log.warning(message)
+        op.warning(message)
+        progress.comments_without_posted_date = 0
     if progress.attachments_unconfirmed:
         message = (
             f"Kept the attachment rows of {progress.attachments_unconfirmed} comment(s) whose detail response did "

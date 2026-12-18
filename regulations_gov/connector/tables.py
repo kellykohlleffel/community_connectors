@@ -156,34 +156,51 @@ def as_bool(value):
 
 def is_utc_time(value) -> bool:
     """
-    Check that a value is an ISO 8601 time with a UTC offset, as every date field of the API is.
+    Check that a value is a time with a UTC offset in a form the SDK writes to a UTC_DATETIME column: date, "T" or a
+    space, hours, minutes and seconds, optional fractional seconds, and an offset or Z, such as 2024-03-01T15:00:00Z.
+    The check reads the value the way the SDK does, so a value it accepts is never refused by the write.
 
     Args:
         value: a row value
 
     Returns:
-        True for text such as 2024-03-01T15:00:00Z
+        True when the SDK can write the value
     """
     if not isinstance(value, str):
         return False
-    # Python before 3.11 does not read a trailing Z, which every API time carries
-    if value.endswith(("Z", "z")):
-        value = value[:-1] + "+00:00"
+    text = value.strip().replace(" ", "T", 1)
+    time_format = "%Y-%m-%dT%H:%M:%S.%f%z" if "." in text else "%Y-%m-%dT%H:%M:%S%z"
     try:
-        parsed = datetime.fromisoformat(value)
+        datetime.strptime(text, time_format)
     except ValueError:
         return False
-    return parsed.tzinfo is not None
+    return True
 
 
-# Time columns a row cannot be written without: the comment's posting time orders and dates every comment
+# Time columns a row is not written without: the comment's posting time orders and dates every comment
 REQUIRED_TIMES = {"comments": ("posted_date",)}
+
+
+def missing_required_time(table: str, row: dict):
+    """
+    Find a required time (REQUIRED_TIMES) that a row lacks or that is not a time.
+
+    Args:
+        table: the destination table
+        row: the row
+
+    Returns:
+        The column's name, or None when every required time is valid
+    """
+    for column in REQUIRED_TIMES.get(table, ()):
+        if not is_utc_time(row.get(column)):
+            return column
+    return None
 
 
 def clear_bad_times(table: str, row: dict) -> int:
     """
     Store null in place of any UTC_DATETIME value that is not a time, so one malformed field cannot stop the sync.
-    A required time (REQUIRED_TIMES) that is missing or malformed fails the record instead.
 
     Args:
         table: the destination table
@@ -191,15 +208,7 @@ def clear_bad_times(table: str, row: dict) -> int:
 
     Returns:
         How many values were cleared
-
-    Raises:
-        RecordLayoutError: when a required time is missing or not a time
     """
-    for column in REQUIRED_TIMES.get(table, ()):
-        if not is_utc_time(row.get(column)):
-            raise RecordLayoutError(
-                f"{table} record {row.get('id')} has no valid {column}, which every row needs"
-            )
     cleared = 0
     for column, column_type in TABLE_CONFIG[table]["columns"].items():
         value = row.get(column)
@@ -310,7 +319,9 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
     if last_modified is None:
         raise RecordLayoutError(f"comment {listed['id']} is listed without lastModifiedDate")
 
-    submitter = redact.parse_title(attributes.get("title") or listed_attributes.get("title"))
+    submitter = redact.parse_title(
+        as_str(attributes.get("title")) or as_str(listed_attributes.get("title"))
+    )
     # The names to remove from the text: the one in the title and the detail's own name fields, which an agency
     # can fill in for a comment whose title names no one
     detail_name = " ".join(
@@ -318,7 +329,10 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
         for part in (as_str(attributes.get("firstName")), as_str(attributes.get("lastName")))
         if part
     )
-    names = redact.name_parts(submitter["submitter_name"]) + redact.name_parts(detail_name)
+    names = {
+        "names": redact.name_parts(submitter["submitter_name"]),
+        "field_names": redact.name_parts(detail_name),
+    }
     organization = submitter["submitter_organization"]
     submitter_type = submitter["submitter_type"]
     # The organization field is kept only when it names an organization; a person's name in it is dropped
@@ -334,15 +348,21 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
     if withdrawn:
         text = {"comment_text": None, "signature_removed": False, "redaction_count": 0}
     else:
-        text = redact.redact_comment_text(attributes.get("comment"), names)
+        text = redact.redact_comment_text(
+            attributes.get("comment"), names["names"], names["field_names"]
+        )
     reason_withdrawn, reason_count = redact.redact_free_text(
-        attributes.get("reasonWithdrawn"), names
+        attributes.get("reasonWithdrawn"), names["names"], names["field_names"]
     )
 
     attachment_rows = []
     if not withdrawn:
         for attachment in attachments:
-            attachment_rows.append(build_attachment_row(listed["id"], attachment, names))
+            attachment_rows.append(
+                build_attachment_row(
+                    listed["id"], attachment, names["names"], names["field_names"]
+                )
+            )
 
     comment_row = {
         "id": listed["id"],
@@ -374,20 +394,21 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
     return comment_row, attachment_rows
 
 
-def build_attachment_row(comment_id: str, attachment: dict, submitter_name) -> dict:
+def build_attachment_row(comment_id: str, attachment: dict, names=(), field_names=()) -> dict:
     """
     Build a comment_attachments row: the file's metadata and link. The file itself is never fetched.
 
     Args:
         comment_id: the comment the attachment belongs to
         attachment: an attachment object from the detail response
-        submitter_name: the names read for the comment, removed from the attachment title
+        names: the names read from the comment title, removed from the attachment title
+        field_names: the names read from the comment's name fields, removed from the attachment title
 
     Returns:
         The row
     """
     attributes = attributes_of(attachment)
-    title, count = redact.redact_free_text(attributes.get("title"), submitter_name)
+    title, count = redact.redact_free_text(attributes.get("title"), names, field_names)
     formats = []
     file_formats = attributes.get("fileFormats")
     for entry in file_formats if isinstance(file_formats, list) else []:

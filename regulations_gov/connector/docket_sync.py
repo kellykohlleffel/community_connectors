@@ -29,6 +29,7 @@ from tables import (
     build_docket_row,
     build_document_row,
     clear_bad_times,
+    missing_required_time,
 )
 
 # State keys: the comment cursors and the document cursors (one entry per docket), the attachment ids written for
@@ -62,6 +63,8 @@ class SyncProgress:
         self.comments_not_found = 0
         # Date values stored as null because they were not times, since the last checkpoint
         self.bad_times = 0
+        # Comments skipped because their posting time was missing or not a time, since the last checkpoint
+        self.comments_without_posted_date = 0
         # Comments whose detail response did not include every attachment it lists, so no attachment row of theirs
         # was deleted, since the last checkpoint
         self.attachments_unconfirmed = 0
@@ -315,7 +318,8 @@ def write_comment(
         progress: the sync's counts; one detail call is counted
 
     Returns:
-        True when the comment was written, False when the API no longer finds it
+        True when the comment was written, False when the API no longer finds it or the comment has no valid
+        posting time
     """
     progress.detail_calls += 1
     try:
@@ -325,17 +329,25 @@ def write_comment(
         progress.comments_not_found += 1
         return False
     comment_row, attachment_rows = build_comment_rows(record, detail, attachments, docket_id)
-    upsert_row(COMMENTS_TABLE, comment_row, progress)
-    for attachment_row in attachment_rows:
-        upsert_row(COMMENT_ATTACHMENTS_TABLE, attachment_row, progress)
+    missing = missing_required_time(COMMENTS_TABLE, comment_row)
+    if missing is not None:
+        # The comment is skipped and the cursor moves past it; it is read again when its record changes
+        log.warning(f"Comment {record['id']} has no valid {missing}; skipped")
+        progress.comments_without_posted_date += 1
+        return False
 
     current = sorted({row["attachment_id"] for row in attachment_rows})
     previous = state[ATTACHMENTS_STATE].get(record["id"])
     if not comment_row["withdrawn"] and not api.attachments_complete(detail, attachments):
         # A response that does not show every attachment the comment lists cannot show that one was removed, so
-        # the rows already written are kept, and the next change to the comment reads them again
+        # the rows already written are kept, counted on the comment, and the next change to the comment reads
+        # them again
         progress.attachments_unconfirmed += 1
         current = sorted(set(previous or []) | set(current))
+        comment_row["attachment_count"] = len(current)
+    upsert_row(COMMENTS_TABLE, comment_row, progress)
+    for attachment_row in attachment_rows:
+        upsert_row(COMMENT_ATTACHMENTS_TABLE, attachment_row, progress)
     for attachment_id in sorted(set(previous or []) - set(current)):
         # The 'delete' operation marks a row as deleted in the destination table.
         # The first argument is the name of the destination table.
