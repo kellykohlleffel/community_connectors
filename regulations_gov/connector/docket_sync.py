@@ -5,9 +5,16 @@ record written (UTC) and the ids written at that exact time. The lists are sorte
 and every query starts from the newest time already seen, so a list longer than the API's page cap is read through
 a series of queries, and a sync stopped inside a group of records that share one time resumes inside that group.
 
+The API sometimes gives a lastModifiedDate later than the time the record is read. The saved cursor never passes
+the time the sync started, so a record posted or changed in between, with a correct date, is still read by the next
+sync. Records dated after the start are written each time and read again by later syncs until that time passes.
+
 The attachment ids last written for each comment are kept in the state too, so an attachment the comment no longer
 lists, or every attachment of a comment that was withdrawn, is deleted when the comment is written again.
 """
+
+# For the time a sync started, which caps the saved cursors
+from datetime import datetime, timezone
 
 # For enabling Logs in your connector code
 from fivetran_connector_sdk import Logging as log
@@ -57,6 +64,8 @@ class SyncProgress:
             max_detail_calls: the most comment detail calls this sync may make
         """
         self.max_detail_calls = max_detail_calls
+        # No saved cursor passes this time (UTC, whole seconds, as the API gives times)
+        self.started = datetime.now(timezone.utc).replace(microsecond=0)
         self.detail_calls = 0
         self.rows_written = {}
         # Comments the list named and the detail endpoint then reported as not found, since the last checkpoint
@@ -65,9 +74,13 @@ class SyncProgress:
         self.bad_times = 0
         # Comments skipped because their posting time was missing or not a time, since the last checkpoint
         self.comments_without_posted_date = 0
+        # Of those, the withdrawn comments whose rows were cleared and deleted
+        self.withdrawn_comments_deleted = 0
         # Comments whose detail response did not include every attachment it lists, so no attachment row of theirs
         # was deleted, since the last checkpoint
         self.attachments_unconfirmed = 0
+        # Records dated later than the time they were read, since the last checkpoint
+        self.future_dated = 0
 
     def budget_left(self) -> bool:
         """
@@ -151,6 +164,10 @@ def upsert_row(table: str, row: dict, progress: SyncProgress):
         progress: the sync's counts
     """
     progress.bad_times += clear_bad_times(table, row)
+    for key, value in row.items():
+        if isinstance(value, str):
+            # Valid JSON can carry a lone surrogate, which cannot be written as UTF-8; it becomes "?"
+            row[key] = value.encode("utf-8", "replace").decode("utf-8")
     # The 'upsert' operation is used to insert or update data in the destination table.
     # The first argument is the name of the destination table.
     # The second argument is a dictionary containing the record to be upserted.
@@ -214,14 +231,22 @@ def written_before(record: dict, record_time, cursor_time, written_ids: set) -> 
 
 
 def sync_list(
-    client, docket_id: str, state: dict, kind: str, write, save, budget_left=None
+    client,
+    docket_id: str,
+    state: dict,
+    kind: str,
+    write,
+    save,
+    progress: SyncProgress,
+    budget_left=None,
 ) -> bool:
     """
     Write a docket's new and changed records of one list, from the saved cursor on.
 
     Each query lists records changed from the newest time already seen. A page whose records all share the
     query's start time is followed by the next page of the same query; any other page starts a new query from its
-    last time, so the API's page cap only limits how many records may share one time.
+    last time, so the API's page cap only limits how many records may share one time. The saved cursor is the
+    earlier of the last record's time and the time the sync started.
 
     Args:
         client: the paced session
@@ -230,6 +255,7 @@ def sync_list(
         kind: "comment" or "document"
         write: called with each record to write
         save: called with no arguments to checkpoint the state
+        progress: the sync's start time and counts
         budget_left: called before each record; when it returns False the list stops. None reads to the end
 
     Returns:
@@ -243,11 +269,15 @@ def sync_list(
     state_key = COMMENTS_STATE if kind == "comment" else DOCUMENTS_STATE
     fetch_page = api.fetch_comments_page if kind == "comment" else api.fetch_documents_page
     cursor_time, written_ids = list_cursor(state, state_key, docket_id)
+    if cursor_time is not None and cursor_time > progress.started:
+        # A cursor saved past this sync's start would skip every record dated before it, and the records it hid
+        # cannot be told apart, so the list is read again from its start
+        cursor_time, written_ids = None, set()
     query_start = cursor_time
     page_number = 1
     since_checkpoint = 0
     while True:
-        records, has_next_page, _ = fetch_page(client, docket_id, query_start, page_number)
+        records, has_next_page, total = fetch_page(client, docket_id, query_start, page_number)
         page_last_time = None
         for record in records:
             record_time = listed_time(record, kind)
@@ -262,15 +292,32 @@ def sync_list(
                 save()
                 return False
             write(record)
+            if record_time > datetime.now(timezone.utc):
+                progress.future_dated += 1
             if cursor_time is None or record_time > cursor_time:
                 cursor_time, written_ids = record_time, {record["id"]}
             else:
                 written_ids.add(record["id"])
-            save_cursor(state, state_key, docket_id, cursor_time, written_ids)
+            if cursor_time > progress.started:
+                # A later record changed with a correct date before this time must still be read
+                save_cursor(state, state_key, docket_id, progress.started, set())
+            else:
+                save_cursor(state, state_key, docket_id, cursor_time, written_ids)
             since_checkpoint += 1
             if since_checkpoint >= __RECORDS_PER_CHECKPOINT:
                 save()
                 since_checkpoint = 0
+        read_so_far = (page_number - 1) * api.PAGE_SIZE + len(records)
+        if not has_next_page and isinstance(total, int) and read_so_far < total:
+            raise api.RegulationsApiError(
+                f"{kind}s of {docket_id}: page {page_number} is marked as the last, but the query counts "
+                f"{total} {kind}s and {read_so_far} were listed"
+            )
+        if has_next_page and not records and isinstance(total, int) and read_so_far < total:
+            raise api.RegulationsApiError(
+                f"{kind}s of {docket_id}: page {page_number} is empty but marked as having a next page, and the "
+                f"query counts {total} {kind}s while {read_so_far} were listed"
+            )
         if not has_next_page or not records:
             save()
             return True
@@ -279,7 +326,7 @@ def sync_list(
         elif page_number >= api.MAX_PAGES_PER_QUERY:
             raise api.RegulationsApiError(
                 f"{kind}s of {docket_id}: more {kind}s share one lastModifiedDate, or one Eastern clock "
-                "second of a fall-back hour, than one query returns"
+                "second of a fall-back hour, than one query returns, or the API returned the same page again"
             )
         else:
             page_number += 1
@@ -300,7 +347,7 @@ def sync_documents(client, docket_id: str, state: dict, progress: SyncProgress, 
     def write(record):
         upsert_row(DOCUMENTS_TABLE, build_document_row(record, docket_id), progress)
 
-    sync_list(client, docket_id, state, "document", write, save)
+    sync_list(client, docket_id, state, "document", write, save, progress)
 
 
 def write_comment(
@@ -332,11 +379,15 @@ def write_comment(
     missing = missing_required_time(COMMENTS_TABLE, comment_row)
     if missing is not None:
         # The comment is skipped and the cursor moves past it; it is read again when its record changes. A
-        # withdrawn comment's text must not stay in the destination, so any row written for it earlier is deleted.
+        # withdrawn comment's text must not stay in the destination. A delete only marks a row deleted and keeps
+        # its values, so the row is first written with its text cleared and no posting time, then deleted.
         progress.comments_without_posted_date += 1
         if comment_row["withdrawn"]:
             log.warning(f"Comment {record['id']} is withdrawn and has no valid {missing}; deleted")
+            comment_row[missing] = None
+            upsert_row(COMMENTS_TABLE, comment_row, progress)
             delete_comment(record["id"], state)
+            progress.withdrawn_comments_deleted += 1
         else:
             log.warning(f"Comment {record['id']} has no valid {missing}; skipped")
         return False
@@ -408,4 +459,6 @@ def sync_comments(client, docket_id: str, state: dict, progress: SyncProgress, s
     def write(record):
         write_comment(client, record, docket_id, state, progress)
 
-    return sync_list(client, docket_id, state, "comment", write, save, progress.budget_left)
+    return sync_list(
+        client, docket_id, state, "comment", write, save, progress, progress.budget_left
+    )

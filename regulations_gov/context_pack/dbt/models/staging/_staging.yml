@@ -44,7 +44,9 @@ models:
       - name: posted_at
         data_tests: [not_null]
   - name: stg_regulations__comment_attachments
-    description: One row per file attached to a comment.
+    description: >
+      One row per file attached to a comment that is loaded and not withdrawn. Attachments of a deleted or withdrawn
+      comment are left out; an attachment whose comment was never loaded is kept, so the relationships test fails.
     columns:
       - name: comment_attachment_key
         data_tests: [unique, not_null]

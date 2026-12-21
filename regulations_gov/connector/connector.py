@@ -275,12 +275,13 @@ def save_state(state: dict, progress: SyncProgress):
     if progress.comments_without_posted_date:
         message = (
             f"Skipped {progress.comments_without_posted_date} comment(s) whose posting date was missing or not a "
-            "date and time; a withdrawn one was deleted with its attachment rows. A comment is read again when its "
-            "record changes."
+            f"date and time, and deleted {progress.withdrawn_comments_deleted} of them that were withdrawn, with "
+            "their text cleared and their attachment rows. A comment is read again when its record changes."
         )
         log.warning(message)
         op.warning(message)
         progress.comments_without_posted_date = 0
+        progress.withdrawn_comments_deleted = 0
     if progress.attachments_unconfirmed:
         message = (
             f"Kept the attachment rows of {progress.attachments_unconfirmed} comment(s) whose detail response did "
@@ -289,6 +290,15 @@ def save_state(state: dict, progress: SyncProgress):
         log.warning(message)
         op.warning(message)
         progress.attachments_unconfirmed = 0
+    if progress.future_dated:
+        message = (
+            f"Read {progress.future_dated} record(s) whose lastModifiedDate is later than the time they were "
+            "read. The saved position stays at the time this sync started, so these records are read again by "
+            "later syncs until their time passes."
+        )
+        log.warning(message)
+        op.warning(message)
+        progress.future_dated = 0
     if progress.bad_times:
         message = (
             f"Stored {progress.bad_times} date value(s) as null because the API sent them in a form that is not "

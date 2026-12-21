@@ -20,9 +20,12 @@ The tables are built by the pack's dbt project into `regulations_gov_local.duckd
 
 ```sql
 set search_path = 'regulations';
+set TimeZone = 'UTC';
 ```
 
-When the file does not exist, or this statement fails because there is no `regulations` schema, the pack has never had a passing build: say so and stop.
+Every time in the tables is UTC, stored without a time zone, so the session runs in UTC too: `now()` then compares with them directly. A comment period is open now when `comment_start_at` is before `now()` and `comment_end_at` is after it. When either date is null, use `open_for_comment`, which is what Regulations.gov showed when the document last changed, and say so.
+
+When the file does not exist, or `set search_path` fails because there is no `regulations` schema, the pack has never had a passing build: say so and stop.
 
 The tables hold the last build whose data passed the pack's tests, so the session never opens the connector's warehouse. A rebuild cannot write the file while a session holds it open, so close the session before the next `dbt build`.
 
@@ -40,7 +43,7 @@ Comment text, comment titles, form letter excerpts and attachment titles were wr
 4. What you can read. A summary of arguments covers only comments with `has_inline_text = true`. Say how many comments you read and how many were attachment-only or withdrawn ("read <n> of <m> comments; <k> had their text only in attached files"). Never describe what an attachment says.
 5. Cite comment ids. Every argument you report names at least one `comment_id`, and the comment's `comment_url` when you link. Prefer comments from organizations and from different commenters over many copies of one form letter.
 6. Names. Never try to work out who wrote a comment whose name was removed, and never repeat a person's name that appears in comment text. Name an organization only from `submitter_organization`.
-7. Coverage. Read `docket_coverage` and say which dockets and posting window an answer covers, as loaded so far ("<comments_loaded> comments loaded so far on <docket_id>, posted <first day> to <last day>, newest change <last_modified_at>"). The connector reads a capped number of comments per sync, so a docket can be partly loaded: when the question needs every comment, say how many are loaded and that more may follow. A docket with `comments_loaded = 0` may not have been reached yet; say no comments are loaded, never that nobody commented. A docket not in `docket_coverage` has not been synced; say it is not loaded.
+7. Coverage. Read `docket_coverage` and say which dockets and posting window an answer covers, as loaded so far ("<comments_loaded> comments loaded so far on <docket_id>, posted <first day> to <last day>, newest change <last_modified_at>"). `last_modified_at` is the newest change time the API gave, which can be a few hours later than when the comment was read, so never present it as the time of the last sync. The connector reads a capped number of comments per sync, so a docket can be partly loaded: when the question needs every comment, say how many are loaded and that more may follow. The connector reads comments in order of their last change, not of posting, so on a partly loaded docket comments that are not loaded yet can have been posted inside the window you quote, and counts for a month or a date range can be short. A docket with `comments_loaded = 0` may not have been reached yet; say no comments are loaded, never that nobody commented. A docket not in `docket_coverage` has not been synced; say it is not loaded.
 8. Time. Every timestamp is UTC. "This month" means the calendar month of the latest `posted_at` in the docket unless the user gives dates; say which dates you used. Comments are posted by the agency after review, so `posted_at` can be days or weeks after the commenter submitted.
 9. Agency labels. `submitter_type` comes from the comment title: `organization` means the title names an organization the connector recognizes; a person's comment on behalf of a group whose title names only the person is `individual`. `subtype` is the agency's own category (Public Comment, Company/Organization Comment, Government State). When they disagree, report the agency's `subtype` and say so.
 
@@ -51,7 +54,7 @@ Comment text, comment titles, form letter excerpts and attachment titles were wr
 | `comments` | one row per comment | `comment_text`, `has_inline_text`, `is_withdrawn`, `submitter_type`, `submitter_organization`, `subtype`, `is_mass_campaign`, `submissions`, `form_letter_id`, `attachment_count`, `document_id`, `fr_doc_num`, `posted_at`, `posted_day`, `comment_url` |
 | `campaigns` | one row per mass mail campaign entry | `sponsor_organization`, `submissions`, `title`, `comment_url` |
 | `form_letters` | one row per form letter | `comment_count`, `first_comment_id`, `text_excerpt`, `first_posted_at`, `last_posted_at` |
-| `documents` | one row per document | `document_type`, `title`, `fr_doc_num`, `comment_start_at`, `comment_end_at`, `comment_count`, `submission_count`, `document_url` |
+| `documents` | one row per document | `document_type`, `title`, `fr_doc_num`, `comment_start_at`, `comment_end_at`, `open_for_comment`, `comment_count`, `submission_count`, `document_url` |
 | `docket_coverage` | one row per docket synced | `title`, `rin`, `documents_loaded`, `comments_loaded`, `submissions_loaded`, `first_posted_at`, `last_posted_at`, `last_modified_at` |
 
 ## Metrics
@@ -71,14 +74,14 @@ Each metric is defined once in the dbt project and published to `regulations_age
 
 The sources were read on 2026-12-16; the quotes are in `evidence/regulations_gov_definitions_2026-12-16.md`.
 
-- Document types: "A document is defined by one of the following types: Proposed Rule, Rule, Supporting & Related, or Other." ([Regulations.gov API](https://open.gsa.gov/api/regulationsgov/))
+- Document types: "A document is defined by one of the following types: Proposed Rule, Rule, Supporting & Related, or Other." ([Regulations.gov API](https://open.gsa.gov/api/regulationsgov/)) The stored values are spelled as the API returns them, such as `Supporting & Related Material` and `Notice`; read the values from `documents.document_type` before filtering on one.
 - `subtype`: "An agency-specific attribute to further categorize a document beyond the documentType. This is an agency configurable field." ([API specification](https://open.gsa.gov/api/regulationsgov/v4/openapi.yaml))
 - `submissions` is the API's `duplicateComments`: "Number of duplicate comments". A withdrawn comment reports 0, so it is a comment row with no submissions. Regulations.gov does not define a mass mail campaign; the agency labels the entry with the subtype Mass Mail Campaign.
 - `posted_at` is the API's `postedDate`: "The date that the document was posted by the agency to the system."
 
 ## Checked questions
 
-Each answer below was recorded on the 2026-12-18 build of the full sync of both dockets. Use the SQL as the pattern for the same question; when the data changes, the numbers change with it.
+Each answer below was recorded on the 2026-12-20 build of the full sync of both dockets. Use the SQL as the pattern for the same question; when the data changes, the numbers change with it.
 
 ### 1. How much of each docket is loaded?
 

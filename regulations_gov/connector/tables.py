@@ -320,21 +320,29 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
     if last_modified is None:
         raise RecordLayoutError(f"comment {listed['id']} is listed without lastModifiedDate")
 
-    submitter = redact.parse_title(
-        as_str(attributes.get("title")) or as_str(listed_attributes.get("title"))
-    )
-    # The names to remove from the text: the one in the title and the detail's own name fields, which an agency
-    # can fill in for a comment whose title names no one
+    # The detail's own name fields, which an agency can fill in for a comment whose title names no one. They are
+    # removed from the text too, and they tell a person named "of" an organization from the organization's own name.
     detail_name = " ".join(
         part
         for part in (as_str(attributes.get("firstName")), as_str(attributes.get("lastName")))
         if part
     )
+    people = [detail_name] if detail_name else []
+    submitter = redact.parse_title(
+        as_str(attributes.get("title")) or as_str(listed_attributes.get("title")), people
+    )
     names = redact.name_parts(submitter["submitter_name"]) + redact.name_parts(detail_name)
     organization = submitter["submitter_organization"]
     submitter_type = submitter["submitter_type"]
     # The organization field is kept only when it names an organization; a person's name in it is dropped
-    organization_field = redact.organization_part(as_str(attributes.get("organization")) or "")
+    organization_field = redact.organization_part(
+        as_str(attributes.get("organization")) or "", people
+    )
+    # A person named in the organization field ("Name of the Example Board", or only a name) is removed from the
+    # text too
+    names = redact.name_parts(
+        names + redact.people_in_field(as_str(attributes.get("organization")) or "", people)
+    )
     if organization is None and organization_field is not None:
         organization = organization_field
         if submitter_type in (redact.SUBMITTER_INDIVIDUAL, redact.SUBMITTER_OTHER):
@@ -356,6 +364,13 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
         attributes.get("reasonWithdrawn"), names
     )
 
+    # An organization or title taken from the API's fields can carry a phone number, email or address too
+    organization, organization_count = redact.redact_free_text(organization)
+    # The commenter's names are removed from the title too, for a name the title's shape did not mark
+    title, title_count = redact.redact_free_text(submitter["title"], names)
+
+    redaction_count = text["redaction_count"] + reason_count + organization_count + title_count
+
     attachment_rows = []
     if not withdrawn:
         for attachment in attachments:
@@ -368,7 +383,7 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
         "comment_on_document_id": as_str(attributes.get("commentOnDocumentId")),
         "document_type": as_str(attributes.get("documentType")),
         "subtype": as_str(attributes.get("subtype")),
-        "title": submitter["title"],
+        "title": title,
         "submitter_type": submitter_type,
         "submitter_organization": organization,
         "gov_agency": as_str(attributes.get("govAgency")),
@@ -376,7 +391,7 @@ def build_comment_rows(listed: dict, detail: dict, attachments: list, docket_id:
         "category": as_str(attributes.get("category")),
         "comment_text": text["comment_text"],
         "signature_removed": text["signature_removed"],
-        "redaction_count": text["redaction_count"] + reason_count,
+        "redaction_count": redaction_count,
         "duplicate_comments": as_int(attributes.get("duplicateComments")),
         "page_count": as_int(attributes.get("pageCount")),
         "attachment_count": len(attachment_rows),

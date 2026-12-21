@@ -1,11 +1,17 @@
 -- Fails when an email address or a U.S. phone number, with or without separators, is left in comment text, a comment
--- title or an attachment title. The connector replaces them with [email] and [phone] before it writes a row.
+-- title, a submitter organization or an attachment title. The connector replaces them with [email] and [phone] before it writes a row.
 {% set email = "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}" %}
 {% set phone = "(^|[^0-9])\\(?[2-9][0-9]{2}\\)?[ .-]?[0-9]{3}[ .-]?[0-9]{4}([^0-9]|$)" %}
 select comment_id as record_id, 'comment' as field
 from {{ ref('stg_regulations__comments') }}
-where regexp_matches(coalesce(comment_text, '') || ' ' || coalesce(title, ''), '{{ email }}')
-   or regexp_matches(coalesce(comment_text, '') || ' ' || coalesce(title, ''), '{{ phone }}')
+where regexp_matches(
+    coalesce(comment_text, '') || ' ' || coalesce(title, '') || ' ' || coalesce(submitter_organization, ''),
+    '{{ email }}'
+  )
+   or regexp_matches(
+    coalesce(comment_text, '') || ' ' || coalesce(title, '') || ' ' || coalesce(submitter_organization, ''),
+    '{{ phone }}'
+  )
 
 union all
 
